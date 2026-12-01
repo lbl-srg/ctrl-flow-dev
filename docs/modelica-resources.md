@@ -140,8 +140,6 @@ The above listing of parameters and sub `Record`s when rendered should become:
 
 For standalone use refer to the [modelica-json readme](https://lbl-srg.github.io/modelica-json/).
 
-The tool can also be used in the container (make sure docker is installed).
-
 # References
 
 - [Modelica University](https://modelica.university/) - collection of resources for Modelica

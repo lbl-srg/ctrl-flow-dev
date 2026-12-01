@@ -1,4 +1,4 @@
-# Installs Pandoc, TexLive, and make4ht on a Ubuntu Linux distribution
+# Server image: Node, Python dependencies, Modelica dependencies and template JSON
 FROM ubuntu:26.04
 
 RUN apt-get --assume-yes update && apt-get --assume-yes install curl bash
@@ -14,7 +14,6 @@ RUN node --version
 RUN npm --version
 
 # Prepares Modelica dependency scripts
-RUN apt-get update
 RUN mkdir dependencies
 WORKDIR /server
 COPY bin/ bin/
