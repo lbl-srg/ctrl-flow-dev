@@ -15,7 +15,7 @@ export LBL_STAGE=staging
 
 # Deploy Server and Client S3 Bucket through CDK
 cd cdk
-npm i
+npm ci
 npx aws-cdk synth
 npx aws-cdk deploy --require-approval never --outputs-file cdk.out/cdk-outputs.json
 
@@ -37,7 +37,7 @@ docker rm -v $id
 
 # Build the client
 cd ../client
-npm i
+npm ci
 npm run buildForS3
 
 # Deploy the client
