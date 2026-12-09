@@ -2,9 +2,16 @@ import * as parser from "../../../src/parser/parser";
 import { prependToModelicaJsonPath } from '../../../src/parser/loader';
 import { createModelicaJson } from "../../../scripts/generate-modelica-json";
 
-// NOTE: if the test modelica package changes it will need to be
+// NOTE: if a test modelica package changes it will need to be
 // manually removed to update for tests
-const testPackagePath = "tests/static-data/TestPackage";
+// Packages of tests/static-data converted into tempDirPath
+const testPackages = [
+  "TestPackage",
+  "QuotedPackage",
+  "QuotedClassPackage",
+  "UnicodePackage",
+  "NestedChoicePackage",
+];
 // We need an exact match on path to test project settings
 const buildingsPackage = "tests/static-data/Buildings";
 const tempDirPath = "/tmp/test-linkage-widget/";
@@ -18,21 +25,24 @@ const stubDirPath = "/tmp/test-linkage-widget-stub/";
 
 export const testModelicaJsonPath = [`${stubDirPath}json/`, fullTempDirPath];
 
-export function createStubModelicaJson() {
+/**
+ * Converts the test packages, once per test run, in the jest global setup
+ * (tests/global-setup.ts): the test files run in parallel workers, and a
+ * conversion rewrites the files of its output directory while the other
+ * workers read them
+ */
+export function createTestModelicaJson() {
+  testPackages.forEach((name) =>
+    createModelicaJson(`tests/static-data/${name}`, tempDirPath),
+  );
   createModelicaJson(buildingsPackage, stubDirPath);
 }
 
-export function createTestModelicaJson() {
-  createModelicaJson(testPackagePath, tempDirPath);
-  createStubModelicaJson();
-}
-
 /**
- * Creates json from test modelica package (if not already created) and
- * sets the parser to target the test modelica package
+ * Sets the parser to target the test modelica packages, converted by
+ * createTestModelicaJson
  */
 export function initializeTestModelicaJson() {
-  createTestModelicaJson();
   prependToModelicaJsonPath(testModelicaJsonPath);
 }
 

@@ -11,14 +11,12 @@ import { loadPackage, getOptions, getTemplates } from "../../../src/parser";
 import { Option } from "../../../src/parser/template";
 import { fullTempDirPath } from "./utils";
 
-const tempDirPath = "/tmp/test-linkage-widget/";
 const T = "UnicodePackage.Template";
 
 let options: { [key: string]: Option };
 
 describe("Non-ASCII characters", () => {
   beforeAll(() => {
-    createModelicaJson("tests/static-data/UnicodePackage", tempDirPath);
     prependToModelicaJsonPath([fullTempDirPath]);
     loadPackage("UnicodePackage");
     options = Object.fromEntries(

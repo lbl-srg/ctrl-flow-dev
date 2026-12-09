@@ -1,4 +1,4 @@
-import { initializeTestModelicaJson, testModelicaJsonPath } from "./utils";
+import { initializeTestModelicaJson } from "./utils";
 import {
   getTemplates,
   Option,
@@ -9,14 +9,24 @@ import { findElement } from "../../../src/parser/parser";
 import { loadPackage, Template } from "../../../src/parser/";
 import * as parser from "../../../src/parser/parser";
 import { Modification } from "../../../src/parser/modification";
-import { createModelicaJson } from "../../../scripts/generate-modelica-json";
-import { prependToModelicaJsonPath } from "../../../src/parser/loader";
 import * as fs from "fs";
 import * as path from "path";
 
 const templatePath = "TestPackage.Template.TestTemplate";
 
-let tOptions: { [key: string]: Option } = {};
+let tOptions: { [key: string]: Option };
+
+// Writes a fixture of the client tests: called at the end of a beforeAll, so
+// that a fixture is not overwritten when its options could not be computed
+function writeClientFixture(name: string, options: { [key: string]: Option }) {
+  const outputPath = path.resolve(
+    __dirname,
+    `../../../../client/tests/data/${name}`,
+  );
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.writeFileSync(outputPath, JSON.stringify(options, null, 2));
+  console.log(`Generated: ${outputPath}`);
+}
 
 interface ModContext {
   [key: string]: any;
@@ -35,6 +45,7 @@ describe("Modifications", () => {
 
     const { options } = template.getOptions();
     tOptions = options;
+    writeClientFixture("options-TestTemplate.json", tOptions);
   });
 
   // it("Template modifiers are all assigned", () => {
@@ -57,9 +68,7 @@ describe("Modifications", () => {
     const input = inputs[path];
     const mod = flattenModifiers(input.modifiers, path);
     // Keys are the paths of the modified elements relative to the option
-    expect(mod["interface_param"].expression).toEqual(
-      "\"Updated Value\"",
-    );
+    expect(mod["interface_param"].expression).toEqual('"Updated Value"');
   });
 
   it("Modifier value is correct for a given option", () => {
@@ -171,15 +180,13 @@ describe("Modifications", () => {
 
     // Constraining-clause modifier should be present
     expect(mods[constrainingModPath]).toBeTruthy();
-    expect(
-      mods[constrainingModPath].expression,
-    ).toEqual("TestPackage.Types.Container.Cone");
+    expect(mods[constrainingModPath].expression).toEqual(
+      "TestPackage.Types.Container.Cone",
+    );
 
     // Element-level modifier should be present and take precedence over constraining clause modifiers
     expect(mods[elementModPath]).toBeTruthy();
-    expect(
-      mods[elementModPath].expression,
-    ).toEqual("first.icecream");
+    expect(mods[elementModPath].expression).toEqual("first.icecream");
     expect(mods[elementModPath].final).toBe(true);
   });
 
@@ -247,17 +254,6 @@ describe("Modifications", () => {
     expect(mods?.["replaceable_param.component_param"]?.final).toBe(true);
     expect(mods?.["replaceable_param.is_another_param"]?.final).toBe(true);
   });
-
-  afterAll(() => {
-    // Generate options-TestTemplate.json for client tests
-    const outputPath = path.resolve(
-      __dirname,
-      "../../../../client/tests/data/options-TestTemplate.json",
-    );
-    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    fs.writeFileSync(outputPath, JSON.stringify(tOptions, null, 2));
-    console.log(`Generated: ${outputPath}`);
-  });
 });
 
 describe("Record Binding Modifications", () => {
@@ -266,9 +262,13 @@ describe("Record Binding Modifications", () => {
     const jsonData = require("../../static-data/TestRecord.json");
     new parser.File(jsonData, "TestRecord");
 
-    // Log full templates.json equivalent for TestRecord
     const testRecord = findElement("TestRecord") as parser.LongClass;
     const inputs = testRecord.getInputs();
+    const options: { [key: string]: Option } = {};
+    Object.entries(inputs).forEach(([key, input]) => {
+      options[key] = _mapInputToOption(input);
+    });
+    writeClientFixture("options-TestRecord.json", options);
   });
 
   it("Sets recordBinding=false for redeclare without binding", () => {
@@ -325,35 +325,11 @@ describe("Record Binding Modifications", () => {
     // The expression should contain the binding value
     expect(flatMods[redeclarePath].expression).toEqual("localRec");
   });
-
-  afterAll(() => {
-    // Generate options-TestRecord.json for client tests
-    const testRecord = findElement("TestRecord") as parser.LongClass;
-    const inputs = testRecord.getInputs();
-
-    const options: { [key: string]: Option } = {};
-    Object.entries(inputs).forEach(([key, input]) => {
-      options[key] = _mapInputToOption(input);
-    });
-
-    // Write to client/tests/data/options-TestRecord.json
-    const outputPath = path.resolve(
-      __dirname,
-      "../../../../client/tests/data/options-TestRecord.json",
-    );
-    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    fs.writeFileSync(outputPath, JSON.stringify(options, null, 2));
-    console.log(`Generated: ${outputPath}`);
-  });
 });
 
 describe("Nested modifications of a choice", () => {
   it("rejects a modification written nested in a choice (#416)", () => {
-    createModelicaJson(
-      "tests/static-data/NestedChoicePackage",
-      "/tmp/test-linkage-widget/",
-    );
-    prependToModelicaJsonPath(testModelicaJsonPath);
+    initializeTestModelicaJson();
     expect(() => loadPackage("NestedChoicePackage")).toThrow(
       "Nested modification of val in the choice NestedChoicePackage.OtherCoil " +
         "for NestedChoicePackage.Template.coi is not supported (#416)",
