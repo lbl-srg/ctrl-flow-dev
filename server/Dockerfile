@@ -9,7 +9,7 @@ FROM ubuntu:26.04 AS ubuntu-pandoc
 # "keeps non-ASCII characters without a UTF-8 locale" passes (#657).
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 
-# Installs Node 16.16.0 LTS with NVM
+# Installs Node 20.18.1 with NVM (same version as client/.nvmrc)
 # FROM ubuntu-pandoc as ubuntu-pandoc-node
 RUN apt-get --assume-yes update && apt-get --assume-yes install curl bash
 ENV NVM_DIR=/usr/local/nvm
@@ -59,7 +59,7 @@ WORKDIR /server
 # Network calls to the npm registry occasionally get reset inside Docker's
 # build network (ECONNRESET/"network aborted"). Increase npm's retry count
 # and backoff timeouts so transient blips don't fail the whole image build.
-RUN npm i \
+RUN npm ci \
   --fetch-retries=5 \
   --fetch-retry-factor=2 \
   --fetch-retry-mintimeout=20000 \
