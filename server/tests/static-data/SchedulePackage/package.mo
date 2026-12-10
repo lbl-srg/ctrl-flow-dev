@@ -16,7 +16,7 @@ package SchedulePackage "Test package for the schedules (docs/schedules.md)"
   end Leaf;
 
   record LeafB "Leaf with one more parameter"
-    extends Leaf;
+    extends Leaf(x=9);
     parameter Real z=5 "z";
   end LeafB;
 

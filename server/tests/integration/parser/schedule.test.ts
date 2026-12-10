@@ -92,7 +92,7 @@ describe("Schedules", () => {
     ["applies the bindings of records", "h.sub.x", { value: "a.sub.x" }],
     ["leaves the elements of other bound records unset", "i.sub.x", {}],
     ["keeps the modifiers of the declaration", "j.sub.x", { value: 7 }],
-    ["drops them if there is a constraining clause", "j.con.x", { value: 1 }],
+    ["drops them if there is a constraining clause", "j.con.x", { value: 9 }],
     ["keeps the ones of the constraining clause", "j.con.y", { value: 8 }],
     ["applies modifiers of attributes", "f.x", { value: 1, min: 5 }],
     ["applies short class definitions", "s.x", { value: 5 }],
