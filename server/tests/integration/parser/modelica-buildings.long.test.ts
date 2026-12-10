@@ -23,17 +23,4 @@ describe("Parser extracts expected templates", () => {
     const [template1, ..._] = templates;
     const options = template1.getOptions();
   });
-
-  it("Splits schedule options from regular options", () => {
-    const templates = getTemplates();
-    const vavMultiZone = templates.find(
-      (t) =>
-        t.modelicaPath === "Buildings.Templates.AirHandlersFans.VAVMultiZone",
-    ) as Template;
-    const { options, scheduleOptions } = vavMultiZone.getOptions();
-    const secOutRelPath = "Buildings.Templates.AirHandlers.VAVMultiZone";
-    const option = options[secOutRelPath];
-
-    // TODO: flesh out this test further
-  });
 });

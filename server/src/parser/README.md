@@ -79,7 +79,7 @@ This element gets added to the type store as type `Component` at the path `Examp
 
 #### Export Format
 
-Each element can be exported in a serializable format called `TemplateInput` format by calling `getInputs` on the element. This will return the element and all child elements of that element (recursive!) in a format easier to format into the final linkage schema `Option` or `ScheduleOption` format.
+Each element can be exported in a serializable format called `TemplateInput` format by calling `getInputs` on the element. This will return the element and all child elements of that element (recursive!) in a format easier to format into the final linkage schema `Option` format. The schedules are built separately: see [schedules.md](../../../docs/schedules.md).
 
 ### Template
 
@@ -175,6 +175,10 @@ The template discovery process relies on a grep for the following hierarchical c
 `Buildings.Templates`
 - `__ctrlFlow(routing="template")`: Marks individual template classes, e.g.,
 `Buildings.Templates.AirHandlersFans.VAVMultiZone`
+
+The same argument on a component of a schedule record, `__ctrlFlow(routing="configuration")`,
+marks the component which provides the configuration parameters. It plays no role in the discovery of
+the templates: see [schedules.md](../../../docs/schedules.md).
 
 All template classes, and all packages between the root package and the template classes
 are considered as "entry points" and added to the `templateNodes` array of [loader.ts](./loader.ts).

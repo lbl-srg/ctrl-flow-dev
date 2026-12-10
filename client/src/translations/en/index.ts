@@ -21,8 +21,6 @@ const en: Translations = {
     lastSaved: "last saved {0} hours ago",
     nextStep: "Next Step",
     projectName: "Project Name",
-    scheduleInstruct:
-      "Add tags, IDs, and quantities for your selected systems. Edit your system's schedule directly from the table.",
     // selectToDownload: "Select a Document to Download",
     selectToDownload: "Download Control Sequence Document",
   },

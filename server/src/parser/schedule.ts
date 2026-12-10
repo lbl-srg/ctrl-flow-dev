@@ -1,54 +1,12 @@
 /**
- * Schedule builder - creates hierarchical table structures from Modelica record classes
+ * Schedules: tables of parameters built from Modelica record classes
  *
- * This module traverses a Modelica record class hierarchy and extracts parameter
- * information into a table structure suitable for UI rendering.
+ * The record is flattened (MLS 5.6): the columns are its components and,
+ * recursively, the components of its nested records. Their types, bindings
+ * and attributes result from merging the modifications (MLS 7.2.3) and
+ * applying the redeclarations (MLS 7.3).
  *
- * ## Example Usage
- *
- * ```typescript
- * import { buildParameterTable } from "./parser/schedule";
- *
- * // Build a parameter table for the record
- * const table = buildParameterTable("Buildings.Templates.AirHandlersFans.Data.VAVMultiZone");
- *
- * // Access the hierarchical columns
- * table.columns.forEach(column => {
- *   if (column.kind === "leaf") {
- *     console.log(`Parameter: ${column.label}`);
- *     console.log(`  Instance name: ${column.instanceName}`); // relative instance path, e.g. "ctl.k"
- *     console.log(`  Unit: ${column.unit}`);
- *     console.log(`  Display Unit: ${column.displayUnit}`);
- *     console.log(`  Min: ${column.min}, Max: ${column.max}`);
- *     console.log(`  Enable: ${column.enable}`);   // undefined means always enabled
- *   } else {
- *     console.log(`Group: ${column.label} with ${column.children.length} children`);
- *   }
- * });
- *
- * // Add cells at runtime; rowIndex groups cells into logical rows.
- * // To retrieve the enable expression for a cell, look up the LeafColumn by columnInstanceName.
- * table.cells.push(
- *   { rowIndex: 0, columnInstanceName: "ctl.k", value: 1.5 },
- *   { rowIndex: 0, columnInstanceName: "coiHeaReh.dpAir_nominal", value: 250 },
- * );
- * ```
- *
- * ## Column Structure
- *
- * - **LeafColumn**: Represents a single parameter
- *   - `instanceName`: instance path relative to the top-level record
- *   - `label`: description string or parameter name
- *   - `unit`, `displayUnit`: resolved by walking the type alias chain
- *     (e.g. `PressureDifference → Pressure → Real(unit="Pa")`)
- *   - `min`, `max`, `start`: numeric bounds or runtime Expression objects
- *   - `enable`: `false` or an Expression if conditionally disabled; absent means always enabled.
- *     Determined by `__ctrlFlow(enable=false)` (takes precedence) or `Dialog(enable=...)`.
- *
- * - **GroupColumn**: Represents a collection of parameters.
- *   - Created from `Dialog(group=...)` or `Dialog(tab=...)` annotations
- *   - Created for record-typed component instances (children are the record's parameters)
- *   - Can be nested arbitrarily deep
+ * Specification: docs/schedules.md
  */
 
 import {
@@ -57,679 +15,727 @@ import {
   LongClass,
   ShortClass,
   Component,
+  Enumeration,
   MLS_PREDEFINED_TYPES,
-  isInputGroup,
+  isDefinition,
 } from "./parser";
-import { Modification } from "./modification";
-import { Expression, Literal } from "./expression";
-import { firstIdent } from "./names";
+import { getTopLevelPackageNames } from "./loader";
+import { Modification, Redeclaration } from "./modification";
+import { ArraySubscript } from "./mj-types";
+import { Expression, Literal, getExpression } from "./expression";
+import {
+  enclosingName,
+  firstIdent,
+  isClassName,
+  isName,
+  memberName,
+  splitName,
+} from "./names";
+import { formatClassUri, parseModelicaUri } from "./modelica-uri";
 
-// --- Header definitions ---
+type Value = Literal | Expression;
 
-export interface LeafColumn {
+// --- Table (docs/schedules.md, "Table") ---
+
+/** Attributes of the predefined types exported to the columns (MLS 4.9) */
+const ATTRIBUTES = ["unit", "displayUnit", "min", "max", "start"] as const;
+
+interface ComponentColumn {
+  instanceName: string; // relative to the schedule record, e.g. "ctl.k"
+  label: string; // description string, or name of the component
+  type: string; // class after redeclaration
+  value?: Value; // default binding; absent if unset
+  final?: true; // the value cannot be modified
+  dimensions?: Value[]; // array dimensions, ":" if unknown; absent for a scalar
+  enable?: Value; // Dialog(enable=...); absent if always enabled
+}
+
+/** A component of a simple type */
+export interface LeafColumn extends ComponentColumn {
   kind: "leaf";
-  instanceName: string; // relative instance name, e.g. "ctl.k"
-  label: string; // display label, e.g. "Air flow rate"
-  type: string;
-  value?: number | string | boolean | Expression; // default binding; absent if unset
-  final?: boolean; // true if the value is locked by a final modifier
-  unit?: string;
-  displayUnit?: string;
-  min?: number | Expression;
-  max?: number | Expression;
-  start?: number | Expression;
-  enable?: boolean | Expression; // __ctrlFlow.enable=false overrides Dialog.enable; otherwise use Dialog.enable
+  unit?: Value;
+  displayUnit?: Value;
+  min?: Value;
+  max?: Value;
+  start?: Value;
 }
 
-export interface GroupColumn {
+/** A nested record */
+export interface RecordColumn extends ComponentColumn {
   kind: "group";
-  label: string; // e.g. "Cooling coil"
-  instanceName?: string; // relative instance name, present only for record instances
-  type?: string;
-  children: Column[]; // can nest arbitrarily deep
-  enable?: boolean | Expression; // __ctrlFlow.enable=false overrides Dialog.enable; otherwise use Dialog.enable
+  children: Column[];
 }
+
+/** A tab or a group of the parameter dialog */
+export interface DialogColumn {
+  kind: "group";
+  label: string;
+  children: Column[];
+}
+
+export type GroupColumn = RecordColumn | DialogColumn;
 
 export type Column = LeafColumn | GroupColumn;
 
-// --- Cell ---
-
 export interface Cell {
   rowIndex: number;
-  columnInstanceName: string; // matches a LeafColumn instanceName; use table.columns to look up column.enable
+  columnInstanceName: string; // instanceName of a LeafColumn
   value: string | number | boolean | null;
 }
 
-// --- Full table ---
-
 export interface Table {
-  configuration: string; // final type (after redeclare) of the component with instance name 'cfg'
-  columns: Column[]; // tree of headers
-  cells: Cell[];
+  /** Component with the annotation __ctrlFlow(routing="configuration") */
+  configuration: { instanceName: string; type: string };
+  columns: Column[];
+  cells: Cell[]; // filled at UI runtime
+}
+
+// --- Name lookup ---
+
+/** Where an expression is written */
+interface Scope {
+  /** Class enclosing the expression */
+  classPath: string;
+  /** Instance of this class, relative to the schedule record: "" for the
+   * record itself, undefined if the class is not instantiated */
+  path?: string;
+}
+
+// Predefined enumerations, which are not in the type store (MLS 4.9.7)
+const PREDEFINED_NAMES = ["StateSelect", "AssertionLevel"];
+
+// The parser does not output the arguments of these expressions as references
+// (docs/schedules.md, "Known limitations")
+const OPAQUE_OPERATORS = ["function_call", "for"];
+
+// The parser leaves a class name unresolved if the class is declared further
+// in the same file. The following functions look it up again.
+
+/** Class `name`, looked up in the class `classPath` */
+function getClass(name: string, classPath: string): Element | undefined {
+  return typeStore.get(name, classPath);
 }
 
 /**
- * Builds a parameter table from a Modelica class by traversing its
- * inheritance and composition tree.
+ * Class which a short class definition aliases, undefined for a predefined
+ * type
  */
-export function buildParameterTable(className: string): Table {
-  const element = typeStore.get(className);
+function getAlias(element: ShortClass): Element | undefined {
+  const alias = getClass(element.type, enclosingName(element.modelicaPath));
+  if (!alias && !MLS_PREDEFINED_TYPES.includes(element.type)) {
+    throw new Error(
+      `Class ${element.type}, aliased by ${element.modelicaPath}, not found`,
+    );
+  }
+  return alias;
+}
 
+/**
+ * Base classes, without the ones excluded with __ctrlFlow(enable=false), the
+ * predefined types, and the classes of the Modelica Standard Library (MLS 20),
+ * which the loader skips, except Modelica.Units
+ */
+function getBases(
+  element: LongClass,
+): { base: Element; mods: Modification[] }[] {
+  return element.extendsInfo.flatMap(({ element: loaded, ...extend }) => {
+    if (extend.deadEnd) {
+      return [];
+    }
+    const base = loaded ?? getClass(extend.type, element.modelicaPath);
+    if (base) {
+      return [{ base, mods: extend.mods ?? [] }];
+    }
+    if (
+      MLS_PREDEFINED_TYPES.includes(extend.type) ||
+      firstIdent(extend.type) === "Modelica"
+    ) {
+      return [];
+    }
+    throw new Error(
+      `Base class ${extend.type} of ${element.modelicaPath} not found`,
+    );
+  });
+}
+
+/** True if the class has a component `ident`, declared or inherited */
+function hasComponent(element: Element | undefined, ident: string): boolean {
+  if (element instanceof ShortClass) {
+    return hasComponent(getAlias(element), ident);
+  }
+  if (element instanceof LongClass) {
+    return (
+      !!element.elementList?.some(
+        (e) => e instanceof Component && e.name === ident,
+      ) || getBases(element).some(({ base }) => hasComponent(base, ident))
+    );
+  }
+  return false;
+}
+
+/**
+ * Full name of the element referenced by `name`: relative to the schedule
+ * record for a component, otherwise the full class name
+ * (MLS 5.3.1 Simple Name Lookup, 5.3.2 Composite Name Lookup)
+ */
+function resolveName(name: string, scope: Scope): string {
+  if (name.startsWith(".")) {
+    return name.slice(1); // MLS 5.3.3 Global Name Lookup
+  }
+  const [ident, ...rest] = splitName(name);
+  if (
+    scope.path !== undefined &&
+    hasComponent(typeStore.get(scope.classPath), ident)
+  ) {
+    return memberName(scope.path, name);
+  }
+  if (
+    getTopLevelPackageNames().has(ident) ||
+    PREDEFINED_NAMES.includes(ident)
+  ) {
+    return name;
+  }
+  const element = typeStore.get(ident, scope.classPath);
   if (!element) {
-    throw new Error(`Class ${className} not found in typeStore`);
+    throw new Error(`${name} not found in ${scope.classPath}`);
   }
-
-  const columns = buildColumnsFromElement(element);
-
-  // Find the 'cfg' component and resolve its effective type after any redeclare
-  const childElements = (element as LongClass).getChildElements?.() ?? [];
-  const cfgComponent = childElements.find(
-    (c) =>
-      c.elementType === "component_clause" && (c as Component).name === "cfg",
-  ) as Component | undefined;
-  const redeclareMod = (element as LongClass).mods?.find(
-    (m) => m.name === "cfg" && m.redeclare,
-  );
-  const configuration = redeclareMod?.redeclare ?? cfgComponent?.type ?? "";
-
-  return {
-    configuration,
-    columns,
-    cells: [], // Empty cells - to be filled at UI runtime
-  };
+  if (element instanceof Component && !element.isConstant) {
+    throw new Error(
+      `${name} in ${scope.classPath} refers to ${element.modelicaPath}, ` +
+        `which is not a constant (MLS 5.3.1)`,
+    );
+  }
+  const path =
+    element.elementType === "import_clause"
+      ? (element as Element & { value: string }).value
+      : element.modelicaPath;
+  return [path, ...rest].join(".");
 }
 
-/**
- * Builds a modifier map from a component's mod.mods for propagation into nested records.
- * Maps local param name (e.g. "typ") -> overriding value (Expression or Literal).
- * Merges with any inherited map passed from the parent scope.
- */
-function buildModifierMap(
-  mod: Modification | null | undefined,
-  inherited: ModifierMap,
-): ModifierMap {
-  const map: ModifierMap = new Map(inherited);
-  if (!mod?.mods) return map;
-  for (const nestedMod of mod.mods) {
-    if (nestedMod.value !== undefined && nestedMod.name) {
-      map.set(nestedMod.name, nestedMod.value);
-    }
+/** Expression with all its references resolved in the scope it is written in */
+function resolve(value: Value, scope: Scope): Value {
+  if (typeof value === "string") {
+    return isName(value) ? resolveName(value, scope) : value;
   }
-  return map;
-}
-
-type ModifierMap = Map<string, Expression | Literal>;
-
-/**
- * Recursively substitutes any string operand in an Expression that matches a
- * key in the modifier map with the corresponding value.
- * Also prepends the instance prefix to operands whose root name appears in
- * the set of known local instance names (localNames).
- */
-function applyModifiers(
-  value: Expression | Literal,
-  modMap: ModifierMap,
-  instancePrefix: string,
-  localNames: Set<string>,
-): Expression | Literal {
-  if (typeof value !== "object" || value === null) {
-    // Plain literal — if it's a string reference in the mod map, substitute
-    if (typeof value === "string") {
-      // Check top-level name (e.g. "typ") and dotted first segment (e.g. "cfg" in "cfg.typCoiCoo")
-      const topName = firstIdent(value);
-      if (modMap.has(value)) {
-        return modMap.get(value)!;
-      }
-      if (modMap.has(topName)) {
-        // e.g. "cfg.typCoiCoo" with map key "cfg" -> substitute cfg part
-        const replacement = modMap.get(topName)!;
-        const rest = value.slice(topName.length + 1);
-        if (rest && typeof replacement === "string") {
-          return `${replacement}.${rest}`;
-        }
-        return replacement;
-      }
-      // Only prepend instance prefix for operands whose root name is a known
-      // local component name in the enclosing record scope.
-      if (
-        instancePrefix &&
-        localNames.has(topName) &&
-        !value.startsWith(instancePrefix)
-      ) {
-        return `${instancePrefix}.${value}`;
-      }
-    }
+  if (typeof value !== "object" || OPAQUE_OPERATORS.includes(value.operator)) {
     return value;
   }
-  // Expression object — recurse into operands
   return {
-    operator: (value as Expression).operator,
-    operands: (value as Expression).operands.map((op) =>
-      applyModifiers(op, modMap, instancePrefix, localNames),
-    ),
+    operator: value.operator,
+    operands: value.operands.map((operand) => resolve(operand, scope)),
+  };
+}
+
+function resolveSubscripts(subscripts: ArraySubscript[], scope: Scope) {
+  return subscripts.map(({ expression, colon_op }) =>
+    colon_op ? ":" : resolve(getExpression(expression), scope),
+  );
+}
+
+// --- Modification environment (MLS 7.2.2) ---
+
+/**
+ * Modification of an element at one level: in its declaration, or in a
+ * modifier of an enclosing component or class. A modification environment is
+ * a list of them, from the outermost to the innermost: the first one which
+ * provides a value or an attribute applies (MLS 7.2.3).
+ */
+interface Argument {
+  scope: Scope;
+  /** Modifications of the elements of the element */
+  mods: Modification[];
+  /** Binding. The function returns undefined if the element is part of a
+   * record bound to an expression which is not a name. */
+  value?: () => Value | undefined;
+  final?: boolean;
+  redeclaration?: Omit<Redeclaration, "routing"> & {
+    routing?: string;
+    /** Only for a redeclaration as an element */
+    component?: Component;
+  };
+  /** Components redeclared as elements of a class */
+  redeclares?: Component[];
+}
+
+function bindingOf(value: Value | undefined, scope: Scope) {
+  return value === undefined ? undefined : () => resolve(value, scope);
+}
+
+function declarationArgument(component: Component, scope: Scope): Argument {
+  return {
+    scope,
+    mods: component.mod?.mods ?? [],
+    value: bindingOf(component.mod?.value, scope),
+    final: component.final,
+  };
+}
+
+/** Argument of the element `ident`, for each level modifying it */
+function getArguments(environment: Argument[], ident: string): Argument[] {
+  return environment.flatMap(({ scope, mods, value, redeclares }) => {
+    const result: Argument[] = [];
+    if (value) {
+      // x = y is the same as x.a = y.a for each element a (MLS 7.2.3)
+      result.push({
+        scope,
+        mods: [],
+        value: () => {
+          const record = value();
+          return typeof record === "string" && isName(record)
+            ? memberName(record, ident)
+            : undefined;
+        },
+      });
+    }
+    redeclares
+      ?.filter(({ name }) => name === ident)
+      .forEach((component) =>
+        result.push({
+          ...declarationArgument(component, scope),
+          redeclaration: {
+            type: component.type,
+            arraySubscripts: component.arraySubscripts,
+            constraintMods: component.constraintMods ?? [],
+            routing: component.routing,
+            component,
+          },
+        }),
+      );
+    mods.forEach((mod) => {
+      const [first, ...rest] = splitName(mod.name);
+      if (first !== ident) {
+        return;
+      }
+      if (rest.length) {
+        // a.b = 1 is the same as a(b = 1) (MLS 7.2.4 Single Modification)
+        const nested = Object.assign(Object.create(mod), {
+          name: rest.join("."),
+        });
+        result.push({ scope, mods: [nested] });
+        return;
+      }
+      result.push({
+        scope,
+        mods: mod.mods,
+        value: bindingOf(mod.value, scope),
+        final: mod.final,
+        redeclaration: mod.redeclaration,
+      });
+    });
+    return result;
+  });
+}
+
+/** Modification environment of a component (MLS 7.3.2 Constraining Type) */
+function mergeDeclaration(
+  outer: Argument[],
+  component: Component,
+  scope: Scope,
+): Argument[] {
+  const declaration = declarationArgument(component, scope);
+  const constraint = { scope, mods: component.constraintMods ?? [] };
+  const index = outer.findIndex(({ redeclaration }) => redeclaration);
+  if (index === -1) {
+    return [...outer, declaration, constraint];
+  }
+  // The modifications of a replaced declaration do not apply to the new one,
+  // except the ones of the constraining type: if the original declaration has
+  // no constraining clause, they are the ones of this declaration.
+  const replaced = (argument: Argument): Argument[] =>
+    argument.redeclaration
+      ? [{ scope: argument.scope, mods: argument.redeclaration.constraintMods }]
+      : [argument];
+  return [
+    ...outer.slice(0, index + 1),
+    ...replaced(outer[index]),
+    ...outer.slice(index + 1).flatMap(replaced),
+    component.constraintMods ? constraint : declaration,
+  ];
+}
+
+/**
+ * Levels of the modifications of a short class definition. Its modifiers are
+ * written in the scope of the enclosing class (MLS 4.6.1).
+ */
+function shortClassArguments(element: ShortClass): Argument[] {
+  const scope = { classPath: enclosingName(element.modelicaPath) };
+  const constraintMods = element.constraintMods ?? [];
+  // The modifications of the constraining clause come first in `mods`
+  const mods = (element.mods ?? []).slice(constraintMods.length);
+  return [
+    { scope, mods },
+    { scope, mods: constraintMods },
+  ];
+}
+
+// --- Flattening ---
+
+interface Member {
+  /** Original declaration */
+  component: Component;
+  /** Scope of the original declaration */
+  scope: Scope;
+  /** Modifications from outside the original declaration */
+  outer: Argument[];
+}
+
+/**
+ * Components of a record, with the inherited ones (MLS 7.1 Inheritance)
+ *
+ * @param path - Instance of the record, see Scope.path
+ * @param environment - Modification environment of the record
+ */
+function getMembers(
+  record: Element | undefined,
+  path: string,
+  environment: Argument[],
+): Member[] {
+  if (record instanceof ShortClass) {
+    return getMembers(getAlias(record), path, [
+      ...environment,
+      ...shortClassArguments(record),
+    ]);
+  }
+  if (!(record instanceof LongClass)) {
+    return [];
+  }
+  const classRedeclaration = environment
+    .flatMap(({ mods }) => mods)
+    .find((mod) => mod.redeclare !== undefined && !mod.redeclaration);
+  if (classRedeclaration) {
+    throw new Error(
+      `Redeclaration of the class ${classRedeclaration.name} in a modifier ` +
+        `of ${record.modelicaPath} is not supported`,
+    );
+  }
+  const scope = { classPath: record.modelicaPath, path };
+  const components = (record.elementList ?? []).filter(
+    (e): e is Component => e instanceof Component,
+  );
+  const redeclares = components.filter(({ isRedeclare }) => isRedeclare);
+  const members = new Map<string, Member>();
+  components
+    .filter(({ isRedeclare }) => !isRedeclare)
+    .forEach((component) =>
+      members.set(component.name, {
+        component,
+        scope,
+        outer: getArguments(environment, component.name),
+      }),
+    );
+  getBases(record).forEach(({ base, mods }) =>
+    getMembers(base, path, [
+      ...environment,
+      { scope, mods: [], redeclares },
+      { scope, mods },
+    ]).forEach((member) => {
+      // Elements inherited several times are identical (MLS 7.1)
+      if (!members.has(member.component.name)) {
+        members.set(member.component.name, member);
+      }
+    }),
+  );
+  redeclares.forEach(({ name }) => {
+    if (!members.has(name)) {
+      throw new Error(
+        `${name} is redeclared in ${record.modelicaPath} but not inherited`,
+      );
+    }
+  });
+  return [...members.values()];
+}
+
+/** True if `element` is a record, or a short class definition of a record */
+function isRecord(element: Element | undefined): boolean {
+  return element instanceof ShortClass
+    ? isRecord(getAlias(element))
+    : element?.elementType === "record";
+}
+
+// Types derived from a predefined type are short class definitions: the parser
+// does not support the long form `type T extends Real; end T;`
+
+/** True for an enumeration and for a type derived from a predefined type */
+function isSimpleType(element: Element | undefined): boolean {
+  return element instanceof ShortClass
+    ? MLS_PREDEFINED_TYPES.includes(element.type) ||
+        isSimpleType(getAlias(element))
+    : element instanceof Enumeration;
+}
+
+/** Array dimensions of a type, as `type V = Real[3]` (MLS 4.6.1) */
+function getTypeDimensions(element: Element | undefined): Value[] {
+  if (!(element instanceof ShortClass)) {
+    return [];
+  }
+  const scope = { classPath: enclosingName(element.modelicaPath) };
+  return [
+    ...resolveSubscripts(element.arraySubscripts, scope),
+    ...getTypeDimensions(getAlias(element)),
+  ];
+}
+
+/** Modifications in the definition of a simple type and of its base types */
+function getTypeArguments(element: Element | undefined): Argument[] {
+  return element instanceof ShortClass
+    ? [...shortClassArguments(element), ...getTypeArguments(getAlias(element))]
+    : [];
+}
+
+/** Value of the outermost modification with a binding */
+function getBinding(environment: Argument[]): Value | undefined {
+  return environment.find(({ value }) => value)?.value!();
+}
+
+/** Component of the schedule record or of a nested record, after flattening */
+interface Instance {
+  environment: Argument[];
+  type: string;
+  /** Declaration of the description and of the Dialog annotation. A
+   * redeclaration in a modifier has none of its own (MLS 7.3). */
+  declaration: { component: Component; scope: Scope };
+  dimensions: ArraySubscript[];
+  dimensionScope: Scope;
+}
+
+function getInstance({ component, scope, outer }: Member): Instance {
+  const redeclared = outer.find(({ redeclaration }) => redeclaration);
+  const asElement = outer.find(({ redeclaration }) => redeclaration?.component);
+  // The array dimensions are preserved if not redeclared (MLS 7.3)
+  const withDimensions = outer.find(
+    ({ redeclaration }) => redeclaration?.arraySubscripts.length,
+  );
+  const type = redeclared?.redeclaration!.type ?? component.type;
+  return {
+    environment: mergeDeclaration(outer, component, scope),
+    type: getClass(type, scope.classPath)?.modelicaPath ?? type,
+    declaration: asElement
+      ? {
+          component: asElement.redeclaration!.component!,
+          scope: asElement.scope,
+        }
+      : { component, scope },
+    dimensions:
+      withDimensions?.redeclaration!.arraySubscripts ??
+      component.arraySubscripts,
+    dimensionScope: withDimensions?.scope ?? scope,
   };
 }
 
 /**
- * Rebase a component's modelicaPath from its type root to the instance path.
- * e.g. component.modelicaPath = "Buildings.Templates.Components.Data.Coil.mAir_flow_nominal"
- *      typeRootPath           = "Buildings.Templates.Components.Data.Coil"
- *      instancePath           = "coiCoo"
- *   -> "coiCoo.mAir_flow_nominal"
+ * Column of a component, undefined if it is not part of the schedule
+ *
+ * @param path - Instance of the enclosing record, see Scope.path
+ * @param isFinal - True if the enclosing record is final
  */
-function rebasePath(
-  modelicaPath: string,
-  typeRootPath: string,
-  instancePath: string,
-): string {
-  if (modelicaPath.startsWith(typeRootPath + ".")) {
-    return instancePath + modelicaPath.slice(typeRootPath.length);
+function buildColumn(
+  member: Member,
+  path: string,
+  isFinal: boolean,
+): LeafColumn | RecordColumn | undefined {
+  const { component } = member;
+  const { environment, type, declaration, dimensions, dimensionScope } =
+    getInstance(member);
+  const { component: declared } = declaration;
+  if (component.outer || component.deadEnd || declared.deadEnd) {
+    return undefined;
   }
-  return modelicaPath;
+  const instanceName = memberName(path, component.name);
+  const element = typeStore.get(type);
+
+  // All elements of a final element are also final (MLS 7.2.6)
+  const final =
+    isFinal ||
+    component.isConstant ||
+    declared.isConstant ||
+    environment.some((argument) => argument.final);
+  const value = getBinding(environment);
+  const allDimensions = [
+    ...resolveSubscripts(dimensions, dimensionScope),
+    ...getTypeDimensions(element),
+  ];
+  const column: ComponentColumn = {
+    instanceName,
+    label: declared.description || component.description || component.name,
+    type,
+    ...(value !== undefined && { value }),
+    ...(final && { final }),
+    ...(allDimensions.length > 0 && { dimensions: allDimensions }),
+    ...(declared.enable !== undefined &&
+      declared.enable !== true && {
+        enable: resolve(declared.enable, declaration.scope),
+      }),
+  };
+
+  if (isRecord(element)) {
+    return {
+      kind: "group",
+      ...column,
+      children: buildColumns(
+        getMembers(element, instanceName, environment),
+        instanceName,
+        final,
+      ),
+    };
+  }
+  if (!MLS_PREDEFINED_TYPES.includes(type) && !isSimpleType(element)) {
+    throw new Error(
+      `The type ${type} of ${component.modelicaPath} is ` +
+        (element ? "neither a simple type nor a record" : "not found"),
+    );
+  }
+  const typeEnvironment = [...environment, ...getTypeArguments(element)];
+  const leaf: LeafColumn = { kind: "leaf", ...column };
+  ATTRIBUTES.forEach((attribute) => {
+    const attributeValue = getBinding(
+      getArguments(
+        // The binding of the component is not the one of its attributes
+        typeEnvironment.map(({ scope, mods }) => ({ scope, mods })),
+        attribute,
+      ),
+    );
+    if (attributeValue !== undefined) {
+      leaf[attribute] = attributeValue;
+    }
+  });
+  return leaf;
 }
 
+// Default values of Dialog(tab=..., group=...) (MLS 18.10, Annotation 18.21)
+const DEFAULT_TAB = "General";
+const DEFAULT_GROUP = "";
+
 /**
- * Recursively builds columns from a record, traversing both inheritance and
- * composition trees.
- *
- * @param element       - The record type definition to traverse
- * @param instancePath  - The dotted instance path relative to the top-level record
- *                        (e.g. "coiCoo" or "coiCoo.dat"). Used to rebase instance names.
- * @param modMap        - Modifier overrides propagated from parent declarations
- *                        (e.g. coiCoo(typ=cfg.typCoiCoo) produces {typ -> cfg.typCoiCoo})
+ * Columns of a record: the components of the default tab and group come
+ * first, then the groups and the tabs, each tab with its own groups
  */
-function buildColumnsFromElement(
-  element: Element,
-  instancePath = "",
-  modMap: ModifierMap = new Map(),
+function buildColumns(
+  members: Member[],
+  path: string,
+  isFinal: boolean,
 ): Column[] {
   const columns: Column[] = [];
-  const groupedColumns = new Map<string, Column[]>(); // group/tab name -> columns
+  const dialogColumns = new Map<string, DialogColumn>();
+  const groups: { parent: Column[]; column: DialogColumn }[] = [];
 
-  // Extends clause mods (e.g. `extends Parent(final x=cfg.x)`) apply only to
-  // inherited parameters at this level. They must NOT propagate into nested
-  // component scopes: buildModifierMap copies `modMap` as `inherited`, so if
-  // we mutated modMap here, `cfg.x` would also leak into e.g. the `cfg`
-  // component's parameters and create self-referencing values like
-  // `instanceName="cfg.x" value="cfg.x"`.
-  // Solution: build a localModMap for current-level extractAttributes calls
-  // while keeping the original modMap for child component scopes.
-  const localModMap: ModifierMap = new Map(modMap);
-  for (const mod of (element as LongClass).mods ?? []) {
-    if (
-      mod.value !== undefined &&
-      mod.name &&
-      !mod.redeclare &&
-      !localModMap.has(mod.name)
-    ) {
-      localModMap.set(mod.name, mod.value);
+  const getDialogColumn = (parent: Column[], key: string[], label: string) => {
+    const id = JSON.stringify(key);
+    let column = dialogColumns.get(id);
+    if (!column) {
+      column = { kind: "group", label, children: [] };
+      dialogColumns.set(id, column);
+      groups.push({ parent, column });
     }
-  }
+    return column.children;
+  };
 
-  // Get all child elements (includes inherited elements)
-  const childElements =
-    element.elementType === "record"
-      ? (element as LongClass).getChildElements()
-      : [];
-
-  // Build the set of local component names so applyModifiers can discriminate
-  // which expression operands are local references (and should be prefixed with
-  // instancePath) vs. absolute type paths / numeric literals.
-  const localNames = new Set<string>(
-    childElements
-      .filter((c) => c.elementType === "component_clause")
-      .map((c) => (c as Component).name)
-      .filter(Boolean),
-  );
-
-  for (const child of childElements) {
-    // Skip non-component elements
-    if (child.elementType !== "component_clause") {
-      continue;
+  members.forEach((member) => {
+    const column = buildColumn(member, path, isFinal);
+    if (!column) {
+      return;
     }
-
-    const component = child as Component;
-
-    // Skip outer, final, or invisible parameters
-    if (component.outer || component.final || component.deadEnd) {
-      continue;
+    const { component } = getInstance(member).declaration;
+    const tab = component.tab || DEFAULT_TAB;
+    const group = component.group;
+    let parent = columns;
+    if (tab !== DEFAULT_TAB) {
+      parent = getDialogColumn(parent, [tab], tab);
     }
-
-    // Build the instance name as a relative path from the top-level record.
-    // For nested records, rebasePath strips the type-root prefix and replaces it
-    // with the instance path. For top-level components (instancePath="") and for
-    // inherited components whose modelicaPath is rooted at a parent class (not
-    // element.modelicaPath), we fall back to using component.name directly so
-    // the name is always a short relative name, never an absolute type path.
-    const rebasedName = instancePath
-      ? rebasePath(component.modelicaPath, element.modelicaPath, instancePath)
-      : component.name;
-    // If rebasePath couldn't strip the type prefix (inherited component from a
-    // parent class), fall back to composing the name from component.name directly.
-    const instanceName = rebasedName.startsWith(instancePath)
-      ? rebasedName
-      : instancePath
-        ? `${instancePath}.${component.name}`
-        : component.name;
-
-    // Check if this component is redeclared in the current element's extends mods.
-    // e.g. VAVMultiZone extends PartialAirHandler(redeclare VAVMultiZoneController ctl(...))
-    // stores a Modification with name="ctl", redeclare="...VAVMultiZoneController" in element.mods.
-    const redeclareMod = (element as LongClass).mods?.find(
-      (m) => m.name === component.name && m.redeclare,
-    );
-    const effectiveTypePath = redeclareMod?.redeclare ?? component.type;
-
-    // Determine if this is a predefined (leaf) type or a record (group) type
-    const isPredefinedType = MLS_PREDEFINED_TYPES.includes(effectiveTypePath);
-    const componentType = typeStore.get(effectiveTypePath);
-    const isRecordType =
-      componentType && componentType.elementType === "record";
-
-    let column: Column;
-
-    if (isPredefinedType || !isRecordType) {
-      // Create a leaf column for predefined types and non-record types
-      const attributes = extractAttributes(
-        component,
-        element,
-        localModMap,
-        instancePath,
-        localNames,
-      );
-      column = {
-        kind: "leaf",
-        instanceName: instanceName,
-        label: component.description || component.name,
-        type: effectiveTypePath,
-        ...attributes,
-      };
-    } else {
-      // Build the nested instance path and inherit/merge modifiers from this component.
-      // If there's a redeclare, also merge its nested mods (e.g. ctl(typSecOut=cfg.typSecOut)).
-      const nestedInstancePath = instancePath
-        ? `${instancePath}.${component.name}`
-        : component.name;
-      let nestedModMap = buildModifierMap(component.mod, modMap);
-      if (redeclareMod?.mods?.length) {
-        nestedModMap = buildModifierMap(redeclareMod, nestedModMap);
-      }
-
-      // Create a group column for record types, recursing with context
-      const recordColumns = buildColumnsFromElement(
-        componentType,
-        nestedInstancePath,
-        nestedModMap,
-      );
-      const groupAttributes = extractAttributes(
-        component,
-        element,
-        localModMap,
-        instancePath,
-        localNames,
-      );
-      column = {
-        kind: "group",
-        instanceName: nestedInstancePath,
-        label: component.description || component.name,
-        type: effectiveTypePath,
-        children: recordColumns,
-        ...(groupAttributes.enable !== undefined && {
-          enable: groupAttributes.enable,
-        }),
-      };
+    if (group !== DEFAULT_GROUP) {
+      parent = getDialogColumn(parent, [tab, group], group);
     }
-
-    // Group by tab or group annotation if present
-    const groupKey = component.tab || component.group;
-    if (groupKey) {
-      if (!groupedColumns.has(groupKey)) {
-        groupedColumns.set(groupKey, []);
-      }
-      groupedColumns.get(groupKey)!.push(column);
-    } else {
-      columns.push(column);
-    }
-  }
-
-  // Add grouped columns as GroupColumn entries
-  for (const [groupLabel, groupChildren] of groupedColumns.entries()) {
-    columns.push({
-      kind: "group",
-      label: groupLabel,
-      children: groupChildren,
-    });
-  }
-
+    parent.push(column);
+  });
+  groups.forEach(({ parent, column }) => parent.push(column));
   return columns;
 }
 
 /**
- * Extracts unit, displayUnit, min, max, start, enable attributes from a component.
- * For non-predefined types, walks up the inheritance chain if attributes are missing.
- * Applies modMap substitutions and rebases references to instancePrefix.
- *
- * @param localNames - Set of local component names in the enclosing record scope,
- *                     used to safely discriminate which expression operands should
- *                     be prefixed with instancePrefix.
+ * Component providing the configuration parameters
+ * (docs/schedules.md, "Configuration record")
  */
-function extractAttributes(
-  component: Component,
-  element: Element,
-  modMap: ModifierMap = new Map(),
-  instancePrefix = "",
-  localNames: Set<string> = new Set(),
-): {
-  value?: number | string | boolean | Expression;
-  final?: boolean;
-  unit?: string;
-  displayUnit?: string;
-  min?: number | Expression;
-  max?: number | Expression;
-  start?: number | Expression;
-  enable?: boolean | Expression;
-} {
-  const result: {
-    value?: number | string | boolean | Expression;
-    final?: boolean;
-    unit?: string;
-    displayUnit?: string;
-    min?: number | Expression;
-    max?: number | Expression;
-    start?: number | Expression;
-    enable?: boolean | Expression;
-  } = {};
-
-  // enable: __ctrlFlow.enable=false overrides Dialog.enable; otherwise use Dialog.enable
-  const ctrlFlowEnable = component.getLinkageKeywordValue();
-  if (ctrlFlowEnable === false) {
-    result.enable = false;
-  } else if (component.enable !== undefined && component.enable !== true) {
-    result.enable = applyModifiersToAttr(
-      component.enable,
-      modMap,
-      instancePrefix,
-      localNames,
-    );
-  }
-
-  // value: check modMap first (parent override), then component's own declaration binding.
-  // A modMap entry for component.name means an enclosing record has set this parameter.
-  const modMapValue = modMap.get(component.name);
-  const rawValue = modMapValue !== undefined ? modMapValue : component.value;
-  if (rawValue !== undefined) {
-    result.value = applyModifiersToAttr(
-      rawValue,
-      modMap,
-      instancePrefix,
-      localNames,
-    );
-  }
-
-  // final: true if component.mod is marked final, or if a modifier in element.mods
-  // targets this component with final=true (e.g. extends Foo(final x=1)).
-  const parentFinalMod = (element as LongClass).mods?.find(
-    (m) => m.name === component.name && m.final,
-  );
-  if (component.mod?.final || parentFinalMod) {
-    result.final = true;
-  }
-
-  const isPredefinedType = MLS_PREDEFINED_TYPES.includes(component.type);
-  const isReal = component.type === "Real";
-
-  // Only retrieve quantity attributes for Real types or non-predefined types
-  if (!isReal && isPredefinedType) {
-    return result;
-  }
-
-  // First try to get attributes from the type's TemplateInput modifiers
-  const typeElement = typeStore.get(component.type);
-  if (typeElement && !isPredefinedType) {
-    const typeInputs = typeElement.getInputs({}, false);
-    const typeInput = typeInputs[component.type];
-    if (typeInput && typeInput.modifiers) {
-      extractFromTemplateInputModifiers(
-        component.modelicaPath,
-        typeInput.modifiers,
-        result,
+function getConfiguration(
+  members: Member[],
+  recordName: string,
+): Table["configuration"] {
+  const ROUTING = '"configuration"'; // as written
+  const annotation = `__ctrlFlow(routing=${ROUTING})`;
+  const annotated = members.filter(({ component, outer }) => {
+    if (outer.some(({ redeclaration }) => redeclaration?.routing)) {
+      throw new Error(
+        `${component.name} in ${recordName}: __ctrlFlow(routing=...) must be ` +
+          `on the original declaration, not on a redeclaration`,
       );
     }
-  }
-
-  // Also check component's own modifiers
-  if (component.mod) {
-    extractAttributesFromModifiers(
-      component.modelicaPath,
-      component.mod,
-      result,
+    return component.routing === ROUTING;
+  });
+  if (annotated.length !== 1) {
+    const names = annotated.map(({ component }) => component.name).join(", ");
+    throw new Error(
+      `${recordName} must have exactly one component with the annotation ` +
+        `${annotation}, found: ${names || "none"}`,
     );
   }
-
-  // If type is not predefined and any attributes are still missing, walk up the
-  // type chain until all attributes are found or no parent remains.
-  if (!isPredefinedType && typeElement) {
-    let current: Element | undefined = typeElement;
-    while (current) {
-      if (
-        result.unit !== undefined &&
-        result.displayUnit !== undefined &&
-        result.min !== undefined &&
-        result.max !== undefined &&
-        result.start !== undefined
-      ) {
-        break;
-      }
-      if ("mods" in current && (current as any).mods) {
-        const parentResult: typeof result = {};
-        extractAttributesFromModifiers(
-          current.modelicaPath,
-          { mods: (current as any).mods },
-          parentResult,
-        );
-        result.unit = result.unit ?? parentResult.unit;
-        result.displayUnit = result.displayUnit ?? parentResult.displayUnit;
-        result.min = result.min ?? parentResult.min;
-        result.max = result.max ?? parentResult.max;
-        result.start = result.start ?? parentResult.start;
-      }
-      current = nextInTypeChain(current);
-    }
-  }
-
-  // Apply modifier substitutions to numeric/expression attributes
-  if (result.min !== undefined) {
-    result.min = applyModifiersToAttr(
-      result.min,
-      modMap,
-      instancePrefix,
-      localNames,
+  const { component } = annotated[0];
+  const { type, declaration } = getInstance(annotated[0]);
+  if (component.deadEnd || declaration.component.deadEnd) {
+    throw new Error(
+      `${component.name} in ${recordName}: ${annotation} cannot be combined ` +
+        `with __ctrlFlow(enable=false)`,
     );
   }
-  if (result.max !== undefined) {
-    result.max = applyModifiersToAttr(
-      result.max,
-      modMap,
-      instancePrefix,
-      localNames,
+  if (!isRecord(typeStore.get(type))) {
+    throw new Error(
+      `${component.name} in ${recordName} has the annotation ${annotation} ` +
+        `but its type ${type} is not a record`,
     );
   }
-  if (result.start !== undefined) {
-    result.start = applyModifiersToAttr(
-      result.start,
-      modMap,
-      instancePrefix,
-      localNames,
-    );
-  }
+  return { instanceName: component.name, type };
+}
 
-  return result;
+/** Table of the parameters of a record class */
+export function buildParameterTable(className: string): Table {
+  const element = typeStore.get(className);
+  if (!element) {
+    throw new Error(`Class ${className} not found`);
+  }
+  if (!isRecord(element)) {
+    throw new Error(`${className} is not a record`);
+  }
+  const members = getMembers(element, "", []);
+  return {
+    configuration: getConfiguration(members, className),
+    columns: buildColumns(members, "", false),
+    cells: [],
+  };
 }
 
 /**
- * Applies modifier substitutions to an attribute value (literal or Expression).
+ * Schedule of a template
+ *
+ * @param uri - URI in the annotation __ctrlFlow(schedule={...}) of the template
+ * @returns The table, with the URI in the recommended form
  */
-function applyModifiersToAttr(
-  value: any,
-  modMap: ModifierMap,
-  instancePrefix: string,
-  localNames: Set<string>,
-): any {
-  if (typeof value !== "object") {
-    return value;
+export function buildSchedule(uri: string): { uri: string; table: Table } {
+  const source = parseModelicaUri(uri);
+  if (source.kind === "class") {
+    return {
+      uri: formatClassUri(source.className),
+      table: buildParameterTable(source.className),
+    };
   }
-  return applyModifiers(
-    value as Expression,
-    modMap,
-    instancePrefix,
-    localNames,
+  const segment = source.path[0];
+  const element = isClassName(segment)
+    ? typeStore.get(memberName(source.packageName, segment))
+    : undefined;
+  if (element && isDefinition(element.elementType)) {
+    throw new Error(
+      `${segment} is a class in ${source.packageName}: it cannot be the ` +
+        `second segment of a URI (MLS 13.6). The URI of a class is ` +
+        `${formatClassUri("<class name>")}`,
+    );
+  }
+  throw new Error(
+    "A resource as the source of a schedule is not supported yet",
   );
-}
-
-/**
- * Unwraps a mod value which may be a raw Literal or an Expression object.
- * - If the value reduces to a scalar literal, returns it directly.
- * - If it is a complex Expression that cannot be reduced, returns the Expression
- *   so the client can evaluate it at runtime.
- * - Returns undefined for null/undefined values.
- */
-function resolveModValue(
-  value: any,
-): Expression | Literal | undefined {
-  if (value === null || value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== "object") {
-    return value as Literal;
-  }
-  // Expression object — try to reduce to a literal
-  const evaluated = value as Expression;
-  if (evaluated === null) {
-    return undefined;
-  }
-  // Return the literal if simple, otherwise keep the full Expression for client eval
-  return evaluated as Expression | Literal;
-}
-
-/**
- * Extracts attributes from a component's modification object
- */
-function extractAttributesFromModifiers(
-  modelicaPath: string,
-  mod: any,
-  result: {
-    unit?: string;
-    displayUnit?: string;
-    min?: number | Expression;
-    max?: number | Expression;
-    start?: number | Expression;
-  },
-): void {
-  if (!mod || !mod.mods) {
-    return;
-  }
-
-  // Look through nested modifiers for attribute modifiers
-  for (const nestedMod of mod.mods) {
-    const modPath = nestedMod.modelicaPath || "";
-    const raw = resolveModValue(nestedMod.value);
-
-    if (
-      modPath.endsWith(".unit") &&
-      raw !== undefined &&
-      typeof raw !== "object"
-    ) {
-      result.unit = String(raw);
-    } else if (
-      modPath.endsWith(".displayUnit") &&
-      raw !== undefined &&
-      typeof raw !== "object"
-    ) {
-      result.displayUnit = String(raw);
-    } else if (modPath.endsWith(".min") && raw !== undefined) {
-      result.min = typeof raw === "object" ? raw : Number(raw);
-    } else if (modPath.endsWith(".max") && raw !== undefined) {
-      result.max = typeof raw === "object" ? raw : Number(raw);
-    } else if (modPath.endsWith(".start") && raw !== undefined) {
-      result.start = typeof raw === "object" ? raw : Number(raw);
-    }
-  }
-}
-
-/**
- * Extracts attributes from a TemplateInput's modifiers array
- */
-function extractFromTemplateInputModifiers(
-  modelicaPath: string,
-  modifiers: any[],
-  result: {
-    unit?: string;
-    displayUnit?: string;
-    min?: number | Expression;
-    max?: number | Expression;
-    start?: number | Expression;
-  },
-): void {
-  if (!modifiers || !Array.isArray(modifiers)) {
-    return;
-  }
-
-  // Iterate through the modifiers array
-  for (const mod of modifiers) {
-    if (!mod || !mod.mods || !Array.isArray(mod.mods)) {
-      continue;
-    }
-
-    // Look through nested modifiers for attribute modifiers
-    for (const nestedMod of mod.mods) {
-      const modPath = nestedMod.modelicaPath || "";
-      const raw = resolveModValue(nestedMod.value);
-
-      if (
-        modPath.endsWith(".unit") &&
-        raw !== undefined &&
-        typeof raw !== "object"
-      ) {
-        result.unit = String(raw);
-      } else if (
-        modPath.endsWith(".displayUnit") &&
-        raw !== undefined &&
-        typeof raw !== "object"
-      ) {
-        result.displayUnit = String(raw);
-      } else if (modPath.endsWith(".min") && raw !== undefined) {
-        result.min = typeof raw === "object" ? raw : Number(raw);
-      } else if (modPath.endsWith(".max") && raw !== undefined) {
-        result.max = typeof raw === "object" ? raw : Number(raw);
-      } else if (modPath.endsWith(".start") && raw !== undefined) {
-        result.start = typeof raw === "object" ? raw : Number(raw);
-      }
-    }
-  }
-}
-
-/**
- * Returns the next element in the type chain:
- * - LongClass: follows extendElement (explicit extends clause)
- * - ShortClass: follows the aliased type (e.g. PressureDifference -> Pressure -> Real)
- * - stops at predefined MLS types
- */
-function nextInTypeChain(current: Element): Element | undefined {
-  if (current instanceof LongClass) {
-    return current.extendElement;
-  }
-  if (current instanceof ShortClass) {
-    const aliasedType = current.type;
-    if (
-      // Hard parse skip (#601): a dead-ended alias holds a raw, deliberately
-      // unresolved type that must not be looked up (and thereby loaded)
-      !current.deadEnd &&
-      aliasedType &&
-      aliasedType !== current.modelicaPath &&
-      !MLS_PREDEFINED_TYPES.includes(aliasedType)
-    ) {
-      return typeStore.get(aliasedType) ?? undefined;
-    }
-  }
-  return undefined;
 }

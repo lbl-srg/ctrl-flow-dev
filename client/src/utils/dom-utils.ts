@@ -28,10 +28,3 @@ export function getPath($el: HTMLElement): string {
   const idStr = $el.getAttribute("id") || "";
   return idStr.split("-")[1];
 }
-
-export function getFormData($form: HTMLFormElement): object {
-  const formData = Array.from(new FormData($form).entries());
-  return formData.reduce((ret, [key, val]) => {
-    return { ...ret, [key]: val };
-  }, {});
-}

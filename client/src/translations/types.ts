@@ -1,6 +1,5 @@
 export default interface Translations {
   terms: {
-    schedule: string;
     results: string;
     configure: string;
     systems: string;
@@ -16,13 +15,6 @@ export default interface Translations {
     sequence: string;
     pointList: string;
     schematics: string;
-    schedules: string;
-    add: string;
-    configuration: string;
-    equipmentTag: string;
-    id: string;
-    quantity: string;
-    toggleFullscreen: string;
     back: string;
     continue: string;
   };
@@ -40,7 +32,6 @@ export default interface Translations {
     downloadSelected: string;
     selectToDownload: string;
     addConfigs: string;
-    scheduleInstruct: string;
   };
   onboarding: {
     title: string;

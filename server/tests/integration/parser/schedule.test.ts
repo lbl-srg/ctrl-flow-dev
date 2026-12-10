@@ -1,316 +1,188 @@
-import { buildParameterTable, Table } from "../../../src/parser/schedule";
-import * as parser from "../../../src/parser/parser";
+/**
+ * Schedules (docs/schedules.md)
+ */
+import { createModelicaJson } from "../../../scripts/generate-modelica-json";
+import { prependToModelicaJsonPath } from "../../../src/parser/loader";
+import { loadPackage, getOptions, getTemplates } from "../../../src/parser";
+import { findElement } from "../../../src/parser/parser";
+import { parseStringArray } from "../../../src/parser/expression";
 import {
-  prependToModelicaJsonPath,
-  TEMPLATE_LIST,
-} from "../../../src/parser/loader";
-import { getTemplates } from "../../../src/parser/template";
-import * as fs from "fs";
-import * as path from "path";
-import { execSync } from "child_process";
+  buildSchedule,
+  Column,
+  RecordColumn,
+  LeafColumn,
+  Table,
+} from "../../../src/parser/schedule";
+import { Template } from "../../../src/parser/template";
+import { fullTempDirPath } from "./utils";
 
-// Run with DEBUG_SCHEDULE=1 to log all schedule keys, operands and tables
-const DEBUG = !!process.env.DEBUG_SCHEDULE;
+const P = "SchedulePackage";
+const URI = `modelica:/${P}.Schedule`;
 
-const staticDataDir = "tests/static-data";
-const jsonRecordPath = path.join(staticDataDir, "json");
-// Test package with the annotation __ctrlFlow(schedule={"modelica://Buildings/Templates/AirHandlersFans/Data/VAVMultiZone.mo"})
-const archivePath = path.join(staticDataDir, "json.tar.gz");
-const templateClassName = "Buildings.Templates.AirHandlersFans.VAVMultiZone";
-const scheduleRecordPath =
-  "Buildings.Templates.AirHandlersFans.Data.VAVMultiZone";
+let table: Table;
+const columns: { [instanceName: string]: LeafColumn | RecordColumn } = {};
 
-describe("Schedule builder", () => {
-  let table: Table;
-  let template: ReturnType<typeof getTemplates>[number] | undefined;
-
-  beforeAll(() => {
-    execSync(`tar -xzf ${archivePath} -C ${staticDataDir}`);
-    prependToModelicaJsonPath([jsonRecordPath]);
-    TEMPLATE_LIST.push(templateClassName);
-    parser.getFile(templateClassName);
-    template = getTemplates().find((t) => t.modelicaPath === templateClassName);
-    table = template!.scheduleOptions[scheduleRecordPath];
-  });
-
-  afterAll(() => {
-    fs.rmSync(jsonRecordPath, { recursive: true, force: true });
-  });
-
-  // Kept as a separate block for DEBUG output
-  beforeAll(() => {
-    if (DEBUG) {
-      const keys: string[] = [];
-      const operands: string[] = [];
-
-      const collect = (columns: any[]) => {
-        for (const col of columns) {
-          if (col.kind === "leaf") {
-            if (col.instanceName) keys.push(col.instanceName);
-            const collectOperands = (val: any) => {
-              if (val === null || val === undefined) return;
-              if (typeof val === "object" && "operands" in val) {
-                for (const op of val.operands) collectOperands(op);
-              } else if (typeof val === "string") {
-                operands.push(val);
-              }
-            };
-            for (const attr of ["min", "max", "start", "enable"]) {
-              collectOperands((col as any)[attr]);
-            }
-          } else if (col.kind === "group" && col.children) {
-            collect(col.children);
-          }
-        }
-      };
-
-      collect(table.columns);
-      fs.writeFileSync("keys.log", keys.join("\n") + "\n");
-      fs.writeFileSync("operands.log", operands.join("\n") + "\n");
-      fs.writeFileSync("table.json", JSON.stringify(table, null, 2));
+function collect(list: Column[]) {
+  list.forEach((column) => {
+    if ("instanceName" in column) {
+      columns[column.instanceName] = column;
+    }
+    if (column.kind === "group") {
+      collect(column.children);
     }
   });
+}
 
-  it("throws an error for non-existent class", () => {
-    expect(() => buildParameterTable("NonExistent.Class")).toThrow(
-      "Class NonExistent.Class not found in typeStore",
+/** Names of the columns, as ["x", ["T", ["y"]]] */
+function layout(list: Column[]): any[] {
+  return list.map((column) =>
+    "instanceName" in column
+      ? column.instanceName
+      : [column.label, layout(column.children)],
+  );
+}
+
+describe("Schedules", () => {
+  beforeAll(() => {
+    createModelicaJson(
+      "tests/static-data/SchedulePackage",
+      "/tmp/test-linkage-widget/",
     );
+    prependToModelicaJsonPath([fullTempDirPath]);
+    loadPackage(P);
+    table = buildSchedule(URI).table;
+    collect(table.columns);
   });
 
-  it("populates scheduleOptionPaths with dot-notation class names derived from Modelica URIs", () => {
-    expect(template).toBeDefined();
-    expect(template!.scheduleOptionPaths).toEqual([scheduleRecordPath]);
+  it("keys the schedules by URI, in the recommended form", () => {
+    expect(
+      getTemplates().map(({ modelicaPath, scheduleUris }) => [
+        modelicaPath,
+        scheduleUris,
+      ]),
+    ).toEqual([
+      [`${P}.Template`, [URI]],
+      [`${P}.DeprecatedUri`, [URI]],
+    ]);
+    expect(getOptions().scheduleOptions).toEqual({ [URI]: table });
   });
 
-  it("populates scheduleOptions with a Table keyed by the record class path", () => {
-    expect(template).toBeDefined();
-    expect(Object.keys(template!.scheduleOptions)).toEqual([
-      scheduleRecordPath,
+  it("finds the configuration, inherited and redeclared", () => {
+    expect(table.configuration).toEqual({
+      instanceName: "con",
+      type: `${P}.ConfB`,
+    });
+  });
+
+  it.each<[string, string, object]>([
+    ["does not apply a modifier to nested records", "a.sub.x", { value: 1 }],
+    ["refers to the instance, not to its value", "a.y", { value: "a.x" }],
+    [
+      "resolves the references of Dialog.enable",
+      "a.z",
+      { value: 0, enable: { operator: ">", operands: ["a.x", 0] } },
+    ],
+    ["applies nested modifiers", "b.sub.y", { value: 20 }],
+    ["applies modifiers with a dotted name", "g.sub.y", { value: "x" }],
+    ["applies redeclarations", "c.sub", { type: `${P}.LeafB` }],
+    ["includes the elements of the new type", "c.sub.z", { value: 5 }],
+    ["applies final modifiers", "d.x", { value: 11, final: true }],
+    ["applies the modifiers of extends", "e.x", { value: 30 }],
+    ["applies the nested modifiers of extends", "e.sub.y", { value: 40 }],
+    ["applies the bindings of records", "h.sub.x", { value: "a.sub.x" }],
+    ["leaves the elements of other bound records unset", "i.sub.x", {}],
+    ["keeps the modifiers of the declaration", "j.sub.x", { value: 7 }],
+    ["drops them if there is a constraining clause", "j.con.x", { value: 9 }],
+    ["keeps the ones of the constraining clause", "j.con.y", { value: 8 }],
+    [
+      "keeps the binding of the declaration",
+      "j.bin",
+      { type: `${P}.Length`, value: 4, min: 0, unit: '"m"' },
+    ],
+    ["applies modifiers of attributes", "f.x", { value: 1, min: 5 }],
+    ["applies short class definitions", "s.x", { value: 5 }],
+    ["propagates final to the elements", "l.x", { value: 1, final: true }],
+    [
+      "keeps the attributes of a parameter with a binding",
+      "q",
+      { value: 1, min: 0, unit: '"Pa"' },
+    ],
+    ["keeps final parameters", "p", { value: 1, final: true }],
+    ["resolves package constants", "o", { value: `${P}.k`, final: true }],
+    ["exports the dimensions", "v", { value: "{1,2}", dimensions: [2] }],
+    [
+      "orders the dimensions: name, clause, type",
+      "w",
+      { type: `${P}.Vector`, dimensions: [2, ":", 3], unit: '"m"', min: 0 },
+    ],
+    [
+      "applies redeclarations as elements",
+      "r",
+      {
+        label: "Redeclaration",
+        type: `${P}.Length`,
+        value: 6,
+        min: 1,
+        unit: '"m"',
+        enable: { operator: "==", operands: ["con.mod", `${P}.Mode.on`] },
+      },
+    ],
+  ])("%s", (_, instanceName, expected) => {
+    const { children, ...column } = columns[instanceName] as any;
+    expect(column).toEqual({
+      kind: children ? "group" : "leaf",
+      instanceName,
+      label: expect.any(String),
+      type: children ? expect.any(String) : "Real",
+      ...expected,
+    });
+  });
+
+  it("nests the groups in the tabs, without the disabled components", () => {
+    const names = layout(table.columns);
+    expect(names.slice(names.indexOf("w") + 1)).toEqual([
+      "t4",
+      "con",
+      "e",
+      "r",
+      ["T", ["t2", ["G", ["t1"]]]],
+      ["G", ["t3"]],
     ]);
   });
 
-  it("returns a table with columns and empty cells", () => {
-    expect(table).toBeDefined();
-    expect(table.columns).toBeDefined();
-    expect(Array.isArray(table.columns)).toBe(true);
-    expect(table.cells).toBeDefined();
-    expect(Array.isArray(table.cells)).toBe(true);
-    expect(table.cells.length).toBe(0);
+  it.each([
+    [`modelica:/${P}.None`, "not found"],
+    [`modelica:/${P}.Template`, "is not a record"],
+    [`modelica:/${P}.'a%2Fb'`, "quoted class identifier"],
+    [`https://${P}.Schedule`, "Not a URI of the modelica scheme"],
+    // Former format
+    [`modelica://${P}/Invalid/NoConfiguration.mo`, "Invalid is a class in"],
+    [`modelica:/${P}/Resources/Schedule.xlsx`, "not supported yet"],
+    [`modelica:/${P}.Invalid.NoConfiguration`, "found: none"],
+    [`modelica:/${P}.Invalid.SeveralConfigurations`, "found: con2, con"],
+    [`modelica:/${P}.Invalid.ConfigurationNotRecord`, "Real is not a record"],
+    [`modelica:/${P}.Invalid.ConfigurationDisabled`, "cannot be combined"],
+    [`modelica:/${P}.Invalid.ConfigurationRedeclared`, "original declaration"],
+    [`modelica:/${P}.Invalid.UnknownReference`, "unknown not found in"],
+    [`modelica:/${P}.Invalid.ClassRedeclaration`, "class R"],
+  ])("rejects %s", (uri, message) => {
+    expect(() => buildSchedule(uri)).toThrow(message);
   });
 
-  it("creates leaf columns for predefined type parameters", () => {
-    // Find any leaf columns (should exist for String, Boolean, Real, Integer types)
-    const leafColumns = table.columns.filter((col) => col.kind === "leaf");
-    expect(leafColumns.length).toBeGreaterThan(0);
-
-    // Check structure of a leaf column
-    const firstLeaf = leafColumns[0] as any;
-    expect(firstLeaf.kind).toBe("leaf");
-    expect(firstLeaf.instanceName).toBeDefined();
-    expect(typeof firstLeaf.instanceName).toBe("string");
-    expect(firstLeaf.label).toBeDefined();
-    expect(typeof firstLeaf.label).toBe("string");
-  });
-
-  it("extracts unit, displayUnit, min, max attributes for Real types", () => {
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-
-    // At least some leaf columns should have these attributes defined
-    // (for Real types with modifiers)
-    const hasAttributeColumn = leafColumns.some(
-      (col: any) =>
-        col.displayUnit !== undefined ||
-        col.unit !== undefined ||
-        col.min !== undefined ||
-        col.max !== undefined,
+  it("stops on an invalid schedule, with the template and the URI", () => {
+    const template = new Template(findElement(`${P}.InvalidTemplate`)!);
+    expect(() => template.scheduleOptions).toThrow(
+      `Invalid schedule modelica:/${P}.None in ${P}.InvalidTemplate`,
     );
-    expect(hasAttributeColumn).toBe(true);
-
-    // For columns that do have these attributes, verify their types
-    leafColumns.forEach((col: any) => {
-      if (col.unit !== undefined) expect(typeof col.unit).toBe("string");
-      if (col.displayUnit !== undefined)
-        expect(typeof col.displayUnit).toBe("string");
-      if (col.min !== undefined)
-        expect(typeof col.min === "number" || typeof col.min === "object").toBe(
-          true,
-        );
-      if (col.max !== undefined)
-        expect(typeof col.max === "number" || typeof col.max === "object").toBe(
-          true,
-        );
-    });
   });
 
-  it("extracts displayUnit from modifiers", () => {
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-
-    // Check that displayUnit can be extracted when present
-    leafColumns.forEach((col: any) => {
-      if (col.displayUnit !== undefined) {
-        expect(typeof col.displayUnit).toBe("string");
-      }
-    });
-  });
-
-  it("extracts min and max from modifiers as numbers", () => {
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-
-    // Check that min/max are numbers when present
-    leafColumns.forEach((col: any) => {
-      if (col.min !== undefined) {
-        expect(typeof col.min === "number" || typeof col.min === "object").toBe(
-          true,
-        );
-      }
-      if (col.max !== undefined) {
-        expect(typeof col.max === "number" || typeof col.max === "object").toBe(
-          true,
-        );
-      }
-    });
-  });
-
-  it("does not extract attributes for non-Real predefined types", () => {
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-
-    // String, Boolean, Integer types should not have unit/displayUnit/min/max set
-    const nonRealColumns = leafColumns.filter(
-      (col: any) =>
-        col.instanceName.toLowerCase().includes("string") ||
-        col.instanceName.toLowerCase().includes("bool") ||
-        col.instanceName.toLowerCase().includes("integer"),
+  it("parses arrays of string literals", () => {
+    expect(parseStringArray(String.raw`{"a,b", "c\"}\?"}`)).toEqual([
+      "a,b",
+      'c"}?',
+    ]);
+    ["{}", '"a"', '{"a" "b"}', "{a}"].forEach((text) =>
+      expect(() => parseStringArray(text)).toThrow("Not an array of string"),
     );
-
-    nonRealColumns.forEach((col: any) => {
-      expect(col.unit).toBeUndefined();
-      expect(col.displayUnit).toBeUndefined();
-      expect(col.min).toBeUndefined();
-      expect(col.max).toBeUndefined();
-    });
-  });
-
-  it("creates group columns for parameters with Dialog group annotation", () => {
-    // Look for group columns
-    const groupColumns = table.columns.filter((col) => col.kind === "group");
-    expect(groupColumns.length).toBeGreaterThan(0);
-
-    // Check structure of a group column
-    const firstGroup = groupColumns[0] as any;
-    expect(firstGroup.kind).toBe("group");
-    expect(firstGroup.label).toBeDefined();
-    expect(typeof firstGroup.label).toBe("string");
-    expect(firstGroup.children).toBeDefined();
-    expect(Array.isArray(firstGroup.children)).toBe(true);
-  });
-
-  it("creates group columns for record type parameters", () => {
-    // The test template has a 'dat' parameter which is a record type
-    // This should be represented as a group column with nested children
-    const allColumns = getAllColumns(table.columns);
-    const recordColumn = allColumns.find(
-      (col: any) =>
-        col.kind === "group" &&
-        col.label &&
-        col.children &&
-        col.children.length > 0,
-    );
-
-    expect(recordColumn).toBeDefined();
-  });
-
-  it("does not include outer, final, or deadEnd parameters", () => {
-    // Get all leaf columns
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-
-    // Check that no final parameters are included
-    const hasFinalParam = leafColumns.some((col: any) =>
-      col.instanceName.includes("should_ignore"),
-    );
-    expect(hasFinalParam).toBe(false);
-  });
-
-  it("handles nested group structures", () => {
-    // Find a group column and verify it can have children
-    const groupColumns = table.columns.filter((col) => col.kind === "group");
-    if (groupColumns.length > 0) {
-      const group = groupColumns[0] as any;
-      expect(group.children).toBeDefined();
-      expect(Array.isArray(group.children)).toBe(true);
-    }
-  });
-
-  it("includes parameters from inherited classes", () => {
-    // TestTemplate extends ExtendInterface which has parameters
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-
-    // Should have parameters from both the class itself and inherited classes
-    expect(leafColumns.length).toBeGreaterThan(0);
-  });
-
-  it("uses parameter description as label", () => {
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-
-    // At least some parameters should have meaningful labels
-    const hasDescriptiveLabel = leafColumns.some(
-      (col: any) => col.label && col.label.length > 0,
-    );
-    expect(hasDescriptiveLabel).toBe(true);
-  });
-
-  it("handles tab annotations", () => {
-    // The test data has a parameter with Dialog(tab="Tabby")
-    const allColumns = getAllColumns(table.columns);
-    const tabGroup = allColumns.find(
-      (col: any) => col.kind === "group" && col.label === "Tabby",
-    );
-
-    // Tab should create a group if parameters use it
-    if (tabGroup) {
-      expect(tabGroup).toBeDefined();
-    }
-  });
-
-  it("creates unique keys for leaf columns", () => {
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-    const keys = leafColumns.map((col: any) => col.instanceName);
-
-    // All keys should be unique
-    const uniqueKeys = new Set(keys);
-    expect(uniqueKeys.size).toBe(keys.length);
-  });
-
-  it("handles inheritance of attributes from parent types", () => {
-    const allColumns = getAllColumns(table.columns);
-    const leafColumns = allColumns.filter((col: any) => col.kind === "leaf");
-
-    // If a parameter has a custom type that extends Real,
-    // it should inherit attributes from the parent type
-    // This test just verifies the mechanism doesn't break
-    expect(leafColumns.length).toBeGreaterThan(0);
   });
 });
-
-/**
- * Helper function to flatten all columns (including nested ones) into a single array
- */
-function getAllColumns(columns: any[]): any[] {
-  const result: any[] = [];
-
-  for (const col of columns) {
-    result.push(col);
-    if (col.kind === "group" && col.children) {
-      result.push(...getAllColumns(col.children));
-    }
-  }
-
-  return result;
-}
