@@ -26,7 +26,7 @@ const CLASS_NAME_RE = new RegExp(
  * quotes included.
  * Throws if a quoted identifier or a string literal is not closed.
  */
-function scan(
+export function scan(
   text: string,
   visit: (token: string, index: number, quoted: boolean) => void,
 ) {

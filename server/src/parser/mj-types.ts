@@ -131,8 +131,12 @@ export type ConstraintDef = {
   class_modification: ClassMod;
 }
 
+/** An array dimension: an expression, or `:` */
+export type ArraySubscript = { expression?: any; colon_op?: boolean };
+
 export type DeclarationBlock = {
   identifier: string;
+  array_subscripts?: ArraySubscript[];
   modification?: ClassMod | WrappedMod | Assignment | RedeclareMod;
 };
 
@@ -148,6 +152,7 @@ export type ComponentDeclaration1 = {
 
 export type ComponentClause1 = {
   type_specifier: string; // Modelica Path
+  array_subscripts?: ArraySubscript[];
   component_declaration1: ComponentDeclaration1;
 };
 

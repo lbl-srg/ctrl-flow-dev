@@ -108,31 +108,7 @@ The configuration will need to render three types of input fields:
 
 ### Where to get Schedule Table Data
 
-Templates will have a parameter pointing to a `Record`. The general pattern being followed is to name this parameter `dat`. Any subcomponent that has a record with a paremter `dat` is extracted as a schedule option. These records will contain all related control and mechanical points for the schedule
-
-Within a `dat` `Record` parameters will be be structured in the following way:
-
-- `Record dat`
-  - `param1`
-  - `Record subgroup1`
-    - `param2`
-    - `param3`
-  - `Record Subgroup2`
-    - `param4`
-    - `param5`
-
-The `dat` `Record` will contain sub `Record`s that group parameters together, and these sub-groupings will be what we use to organize table headings in the schedules table.
-
-The above listing of parameters and sub `Record`s when rendered should become:
-
-```
-                 |    subgroup1    |    subgroup2    |
-        |--------|-----------------|--------|--------|
-        | param1 | param2 | param3 | param4 | param5 |
-|-------|--------|--------|--------|--------|--------|
-| row1  |  val1  |  val2  |  val3  | val4   | val4   |
-| row2  |  ...
-```
+A template declares the records of its schedules in a class annotation: see [schedules.md](schedules.md).
 
 ## Modelica-Json Tool
 

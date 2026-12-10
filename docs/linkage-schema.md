@@ -12,7 +12,7 @@ Read-Only Data types (static data extracted from modelica packages)
 - `SystemType`: template category
 - `Template`: Modelica Template
 - `Option`: a node of info from the template that either specifies how to render a dropdown or bit of UI, or links to a list of child `Option`s
-- `ScheduleOption`: a `Table` object representing the column headers and cells of a schedule table derived from a Modelica record class
+- `Table`: column headers and cells of a schedule, derived from a Modelica record class ([schedules.md](schedules.md))
 
 Write Data types (data created from user input):
 
@@ -85,7 +85,7 @@ Holds meta info about a given template. Templates have a one to many relationshi
 export interface TemplateInterface {
   modelicaPath: string;
   pathModifiers: { [key: string]: string };
-  scheduleOptionPaths: string[];
+  scheduleUris: string[]; // keys of scheduleOptions, see schedules.md
   systemTypes: string[];
   name: string; // Class Description
 }
@@ -169,86 +169,9 @@ String `Literal`s come in two flavours:
 - **Variable reference** — a valid Modelica identifier such as `"ctl.typCtlFanRet"`. The interpreter looks this up in the current scope to obtain its value.
 - **String literal** — a Modelica string constant stored with its surrounding quotes escaped, e.g. `"\"foo\""` (JSON encoding of `"foo"`). The interpreter JSON-parses the value to recover the plain string `foo`, distinguishing it from a variable reference.
 
-### Schedule Table
+### Schedules
 
-Scheduled parameters are extracted from Modelica record classes specified for each template using the class annotation `__ctrlFlow(schedule={"modelica://..."})`.
-
-The schedule parser transforms these records into a structured `Table` object that represents both the header structure (columns) and data cells.
-
-`LeafColumn` — a concrete parameter column:
-
-```typescript
-interface LeafColumn {
-  kind: "leaf";
-  instanceName: string;     // relative instance name, e.g. "ctl.k"
-  label: string;            // display label, e.g. "Air flow rate"
-  type: string;
-  value?: number | string | boolean | Expression; // default binding
-  final?: boolean;          // true if locked by a final modifier
-  unit?: string;
-  displayUnit?: string;
-  min?: number | Expression;
-  max?: number | Expression;
-  start?: number | Expression;
-  enable?: boolean | Expression;
-}
-```
-
-`GroupColumn` — a named column group, nestable arbitrarily deep:
-- Created from `Dialog(group=...)` or `Dialog(tab=...)` annotations
-- Created for record-typed component instances (children are the record's parameters)
-
-```typescript
-interface GroupColumn {
-  kind: "group";
-  label: string;            // e.g. "Cooling coil"
-  instanceName?: string;    // relative instance name, present only for record instances
-  type?: string;
-  children: Column[];       // nested LeafColumn or GroupColumn entries
-  enable?: boolean | Expression;
-}
-```
-
-```typescript
-type Column = LeafColumn | GroupColumn;
-```
-
-`Cell` — a single data value for a given row and column:
-
-```typescript
-interface Cell {
-  rowIndex: number;
-  columnInstanceName: string; // matches a LeafColumn instanceName
-  value: string | number | boolean | null;
-}
-```
-
-`Table` — the complete schedule table:
-
-```typescript
-interface Table {
-  configuration: string;    // effective type path of the 'cfg' component
-  columns: Column[];        // tree of headers
-  cells: Cell[];            // data cells, filled at UI runtime
-}
-```
-
-From this example table:
-
-```
-                                   |              group1               |
-                 |    subgroup1    |    subgroup2    |     subgroup3   |
-  Row   |--------|-----------------|--------|--------|-----------------|
-  index | param1 | param2 | param3 | param4 | param5 | param6 | param7 |
-|-------|--------|--------|--------|--------|--------|--------|--------|
-| 1     |  val1  |  val2  |  val3  | val4   | val5   | val6   |  val7  |
-| 2     |  ...
-```
-
-- `param1` is a `LeafColumn` at the top level (`columns` array directly).
-- `param2` and `param3` are `LeafColumn` entries nested inside a `GroupColumn` with `label: "subgroup1"`.
-- `param4` and `param5` are `LeafColumn` entries nested inside a `GroupColumn` with `label: "subgroup2"`, which is itself nested inside a `GroupColumn` with `label: "group1"`.
-- Each 'val' cell is a `Cell` whose `columnInstanceName` matches the corresponding `LeafColumn`'s `instanceName`.
+Tables of the parameters of the equipment, keyed by the URI of their source: see [schedules.md](schedules.md).
 
 ## Write Data - User Configurations
 
