@@ -122,12 +122,6 @@ export default class Config {
     return config?.evaluatedValues;
   }
 
-  getActiveConfigs(): ConfigInterface[] {
-    const system = this.rootStore.uiStore.activeSystemPath;
-    const template = this.rootStore.uiStore.activeTemplatePath;
-    return this.getConfigsForSystemTemplate(system, template);
-  }
-
   getConfigsForSystemTemplate(
     systemPath: string | null,
     templatePath: string | null,
