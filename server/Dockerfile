@@ -1,6 +1,7 @@
 # Server image: Node, Python dependencies, Modelica dependencies and template JSON
 FROM ubuntu:26.04
 
+# Installs Node 24.22.3 with NVM (same version as client/.nvmrc)
 RUN apt-get --assume-yes update && apt-get --assume-yes install curl bash
 ENV NVM_DIR=/usr/local/nvm
 ENV NODE_VERSION=24.22.3
@@ -45,7 +46,7 @@ WORKDIR /server
 # Network calls to the npm registry occasionally get reset inside Docker's
 # build network (ECONNRESET/"network aborted"). Increase npm's retry count
 # and backoff timeouts so transient blips don't fail the whole image build.
-RUN npm i \
+RUN npm ci \
   --fetch-retries=5 \
   --fetch-retry-factor=2 \
   --fetch-retry-mintimeout=20000 \
