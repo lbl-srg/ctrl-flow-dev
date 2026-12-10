@@ -34,6 +34,7 @@ package SchedulePackage "Test package for the schedules (docs/schedules.md)"
     replaceable parameter Leaf sub(x=7) "Without constraining clause";
     replaceable parameter Leaf con(x=7) constrainedby Leaf(y=8)
       "With a constraining clause";
+    replaceable parameter Real bin=4 "With a binding";
   end MidModified;
 
   record Conf "Configuration"
@@ -65,7 +66,8 @@ package SchedulePackage "Test package for the schedules (docs/schedules.md)"
     parameter Mid g(sub.y=x) "Modifier with a dotted name, written here";
     parameter Mid h(sub=a.sub) "Nested record bound to a record";
     parameter Mid i(sub=Leaf(x=1, y=1)) "Nested record bound to a constructor";
-    parameter MidModified j(redeclare LeafB sub(z=6), redeclare LeafB con);
+    parameter MidModified j(redeclare LeafB sub(z=6), redeclare LeafB con,
+      redeclare Length bin);
     parameter Leaf f(x(min=5));
     parameter LeafS s;
     final parameter Leaf l "All its elements are final";

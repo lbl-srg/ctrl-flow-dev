@@ -94,6 +94,11 @@ describe("Schedules", () => {
     ["keeps the modifiers of the declaration", "j.sub.x", { value: 7 }],
     ["drops them if there is a constraining clause", "j.con.x", { value: 9 }],
     ["keeps the ones of the constraining clause", "j.con.y", { value: 8 }],
+    [
+      "keeps the binding of the declaration",
+      "j.bin",
+      { type: `${P}.Length`, value: 4, min: 0, unit: '"m"' },
+    ],
     ["applies modifiers of attributes", "f.x", { value: 1, min: 5 }],
     ["applies short class definitions", "s.x", { value: 5 }],
     ["propagates final to the elements", "l.x", { value: 1, final: true }],
