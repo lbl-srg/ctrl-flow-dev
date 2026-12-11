@@ -23,7 +23,7 @@
     "@types/jest": "29.5.14",
     "@types/marked": "3.0.4",
     "@types/morgan": "1.9.9",
-    "@types/node": "20.17.9",
+    "@types/node": "24.19.3",
     "@types/supertest": "2.0.16",
     "@types/tmp": "0.2.6",
     "@types/underscore": "1.13.0",

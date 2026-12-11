@@ -283,9 +283,9 @@ function compareOrderKeys(a: number[], b: number[]): number {
  * Executes a system grep command to search for a regular expression pattern in files.
  * @param regExp - The regular expression pattern to search for
  * @param dirPath - The directory path to search in
- * @returns Array of matching file paths or null if no matches found
+ * @returns Array of matching file paths, empty if no file matches
  */
-function systemGrep(regExp: string, dirPath: string): string[] | null {
+function systemGrep(regExp: string, dirPath: string): string[] {
   const cmd = `grep -lrz '${regExp}' ${dirPath}`;
   try {
     return execSync(cmd)
@@ -293,7 +293,11 @@ function systemGrep(regExp: string, dirPath: string): string[] | null {
       .split("\n")
       .filter((p) => p != "");
   } catch (error) {
-    return null;
+    // grep exits with 1 when no file matches, and with 2 on an error
+    if ((error as { status?: number }).status === 1) {
+      return [];
+    }
+    throw error;
   }
 }
 
@@ -324,7 +328,7 @@ export function findPackageEntryPoints(
     // because we only need a top directory to look up for entry points.
     const dirPath = path.resolve(dir, packageName.replace(/\./g, "/"));
     if (fs.existsSync(dirPath)) {
-      systemGrep(TEMPLATE_IDENTIFIER, dirPath)?.forEach((p) =>
+      systemGrep(TEMPLATE_IDENTIFIER, dirPath).forEach((p) =>
         addTemplateNodes(createFileNode(readJson(p)), nodes),
       );
     }

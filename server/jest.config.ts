@@ -6,5 +6,6 @@ const config: Config.InitialOptions = {
     "^.+\\.ts?$": "ts-jest",
   },
   roots: ["<rootDir>/tests"],
+  globalSetup: "<rootDir>/tests/global-setup.ts",
 };
 export default config;
