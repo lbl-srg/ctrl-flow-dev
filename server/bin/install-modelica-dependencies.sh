@@ -3,7 +3,7 @@ set -x
 
 MODELICA_BUILDINGS_COMMIT=b0774846b2c09ee674bca84a4f0a19c1ddc5f4e1
 MODELICA_STANDARD_TAG=v4.1.0 # This should be driven by 'uses' annotation from Buildings/package.mo
-MODELICA_JSON_COMMIT=392b98cebf6b98f2d39a01475befdabef56866e1
+MODELICA_JSON_COMMIT=449bedde11edf7e5654d36eb6efc0cbb1030e78c
 
 # Shallow-fetch modelica-buildings at a specific commit
 cd ../dependencies
