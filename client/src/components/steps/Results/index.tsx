@@ -40,12 +40,6 @@ function Results() {
               onClick={() => setActiveTab("schematics")}
             >
               {itl.terms.schematics}
-            </li>
-            <li
-              className={getClass("schedules")}
-              onClick={() => setActiveTab("schedules")}
-            >
-              {itl.terms.schedules}
             </li>*/}
           </ul>
         </nav>

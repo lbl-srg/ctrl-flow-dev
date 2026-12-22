@@ -1,7 +1,7 @@
 {
   "template": {
     "modelicaPath": "QuotedPackage.Template.QuotedTemplate",
-    "scheduleOptionPaths": [],
+    "scheduleUris": [],
     "systemTypes": [
       "QuotedPackage.Template"
     ],

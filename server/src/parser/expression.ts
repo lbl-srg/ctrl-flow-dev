@@ -9,6 +9,7 @@
 
 // TODO: take in to account absolute paths (convert relative to absolute)
 import { typeStore } from "./parser";
+import { scan } from "./names";
 
 export type Literal = boolean | string | number;
 
@@ -446,4 +447,59 @@ export function getExpression(
     return buildIfExpression(if_expression, basePath, baseType);
 
   return buildSimpleExpression(simple_expression || value, basePath, baseType);
+}
+
+// Escape sequences of a string literal (MLS 2.4.4 Strings)
+const STRING_ESCAPES: { [key: string]: string } = {
+  "'": "'",
+  '"': '"',
+  "?": "?",
+  "\\": "\\",
+  a: "\x07",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+};
+
+/**
+ * Values of an array constructor of string literals, as `{"a", "b"}`
+ * (MLS 10.4 Vector, Matrix and Array Constructors), which modelica-json
+ * outputs as text
+ */
+export function parseStringArray(text: string): string[] {
+  const tokens: string[] = [];
+  scan(text, (token) => {
+    if (token.trim()) tokens.push(token);
+  });
+  const items = tokens.slice(1, -1);
+  const isValid =
+    tokens[0] === "{" &&
+    tokens[tokens.length - 1] === "}" &&
+    items.length % 2 === 1 && // at least one argument
+    items.every((token, i) =>
+      i % 2 === 0 ? token.startsWith('"') : token === ",",
+    );
+  if (!isValid) {
+    throw new Error(`Not an array of string literals: ${text}`);
+  }
+  return items
+    .filter((_, i) => i % 2 === 0)
+    .map((literal) => {
+      let value = "";
+      for (let i = 1; i < literal.length - 1; i++) {
+        if (literal[i] !== "\\") {
+          value += literal[i];
+          continue;
+        }
+        i++;
+        if (!(literal[i] in STRING_ESCAPES)) {
+          throw new Error(`Invalid escape sequence in ${literal}`);
+        }
+        value += STRING_ESCAPES[literal[i]];
+      }
+      return value;
+    });
 }

@@ -9,9 +9,9 @@
  */
 
 import * as parser from "./parser";
-import { Expression, Literal } from "./expression";
+import { Expression, Literal, parseStringArray } from "./expression";
 import { Modification } from "./modification";
-import { buildParameterTable, Table } from "./schedule";
+import { buildSchedule, Table } from "./schedule";
 import { enclosingName } from "./names";
 import { TEMPLATE_LIST, PACKAGE_LIST } from "./loader";
 
@@ -37,11 +37,12 @@ export function getSystemTypes() {
 }
 
 type Options = { [key: string]: Option };
-type ScheduleOptions = { [key: string]: Table };
+/** Schedules by URI (docs/schedules.md) */
+type ScheduleOptions = { [uri: string]: Table };
 
 export function getOptions(): {
   options: Option[];
-  scheduleOptions: Table[];
+  scheduleOptions: ScheduleOptions;
 } {
   const templates = [...templateStore.values()];
 
@@ -63,7 +64,7 @@ export function getOptions(): {
 
   return {
     options: Object.values(allConfigOptions),
-    scheduleOptions: Object.values(allScheduleOptions),
+    scheduleOptions: allScheduleOptions,
   };
 }
 
@@ -103,10 +104,6 @@ export interface Option {
   kindOfClass?: string;
   /** True if value is a binding to a record type component */
   recordBinding?: boolean;
-}
-
-export interface ScheduleOption extends Option {
-  groups: string[];
 }
 
 export interface Mods {
@@ -255,7 +252,7 @@ export interface SystemTypeN {
 export interface SystemTemplateN {
   modelicaPath: string; // Modelica fully qualified class name
   pathModifiers: { [key: string]: string };
-  scheduleOptionPaths: string[];
+  scheduleUris: string[]; // keys of scheduleOptions
   systemTypes: string[];
   name: string;
 }
@@ -266,9 +263,8 @@ export interface ModifiersN {
 }
 
 export class Template {
-  scheduleOptionPaths: string[] = [];
   options: Options = {};
-  scheduleOptions: { [key: string]: Table } = {};
+  private _scheduleOptions?: ScheduleOptions;
   systemTypes: SystemTypeN[] = [];
   mods: { [key: string]: Expression } = {};
   pathMods: { [key: string]: string } = {};
@@ -342,41 +338,42 @@ export class Template {
   }
 
   /**
-   * Extracts schedule class paths from the `__ctrlFlow(schedule=...)` class annotation.
+   * Schedules of the template, from its class annotation
+   * `__ctrlFlow(schedule={"<uri>", ...})` (docs/schedules.md).
    *
-   * The annotation value is a Modelica array literal of URI strings, e.g.
-   *   `{"modelica://Buildings/Templates/AirHandlersFans/Data/VAVMultiZone.mo"}`
-   *
-   * Each URI ending in ".mo" is converted to dot-notation:
-   *   `modelica://Buildings/Templates/AirHandlersFans/Data/VAVMultiZone.mo`
-   *   → `Buildings.Templates.AirHandlersFans.Data.VAVMultiZone`
+   * They are built on first use: the classes they refer to may still be under
+   * construction when the template is created.
    */
-  _extractSchedulePaths(element: parser.Element): string[] {
-    const ctrlFlowAnnotation = element.annotation?.find(
-      (m) => m.name === "__ctrlFlow",
-    );
-    if (!ctrlFlowAnnotation) return [];
-
-    const scheduleMod = ctrlFlowAnnotation.mods.find(
-      (m) => m.name === "schedule",
-    );
-    if (!scheduleMod) return [];
-
-    const rawValue = scheduleMod.value;
-    if (typeof rawValue !== "string") return [];
-
-    // Parse the Modelica array literal: strip outer { } then split on commas
-    const inner = rawValue.trim().replace(/^\{|\}$/g, "");
-    return inner
-      .split(",")
-      .map((s) => s.trim().replace(/^"|"$/g, ""))
-      .filter((uri) => uri.endsWith(".mo"))
-      .map((uri) =>
-        uri
-          .replace(/^modelica:\/\//, "")
-          .replace(/\//g, ".")
-          .replace(/\.mo$/, ""),
+  get scheduleOptions(): ScheduleOptions {
+    if (!this._scheduleOptions) {
+      const annotation = this.element.annotation?.find(
+        (m) => m.name === "__ctrlFlow",
       );
+      const schedule = annotation?.mods.find((m) => m.name === "schedule");
+      const schedules: ScheduleOptions = {};
+      if (schedule) {
+        const inTemplate = <T>(subject: string, build: () => T): T => {
+          try {
+            return build();
+          } catch (error) {
+            throw new Error(
+              `Invalid schedule ${subject} in ${this.modelicaPath}: ` +
+                (error as Error).message,
+            );
+          }
+        };
+        inTemplate("annotation", () =>
+          parseStringArray(String(schedule.value)),
+        ).forEach((source) => {
+          const { uri, table } = inTemplate(source, () =>
+            buildSchedule(source),
+          );
+          schedules[uri] = table;
+        });
+      }
+      this._scheduleOptions = schedules;
+    }
+    return this._scheduleOptions;
   }
 
   _extractOptions(element: parser.Element) {
@@ -389,18 +386,6 @@ export class Template {
       }, {}) as { [key: string]: parser.TemplateInput };
 
     inputs = { ...inputs, ...redeclaredInputs };
-
-    this.scheduleOptionPaths = this._extractSchedulePaths(element);
-
-    this.scheduleOptions = {};
-    for (const classPath of this.scheduleOptionPaths) {
-      try {
-        const table = buildParameterTable(classPath);
-        this.scheduleOptions[classPath] = table;
-      } catch {
-        // class not yet loaded in typeStore; skip
-      }
-    }
 
     this.options = {};
     Object.entries(inputs).map(([key, input]) => {
@@ -484,7 +469,7 @@ export class Template {
   getSystemTemplate(): SystemTemplateN {
     return {
       modelicaPath: this.modelicaPath,
-      scheduleOptionPaths: this.scheduleOptionPaths,
+      scheduleUris: Object.keys(this.scheduleOptions),
       systemTypes: this.systemTypes.map((t) => t.modelicaPath),
       pathModifiers: this.pathMods,
       name: this.description,

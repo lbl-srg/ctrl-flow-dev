@@ -1,4 +1,10 @@
-import { typeStore, isInputGroup, LongClass, Element } from "./parser";
+import {
+  typeStore,
+  isInputGroup,
+  LongClass,
+  Element,
+  getRawCtrlFlowValue,
+} from "./parser";
 import { Literal } from "./expression";
 import * as mj from "./mj-types";
 import { lastIdent } from "./names";
@@ -221,8 +227,10 @@ function unpackRedeclaration(props: ModificationProps) {
           baseType,
         );
         isRecordBinding = isRecord(element);
-      } else if ("class_modification" in mod) {
-        // There are nested modifications but no direct binding
+      }
+      if ("class_modification" in mod) {
+        // There are nested modifications, with or without a binding:
+        // [ class-modification ] "=" expression (MLS A.2.5)
         const nestedMods = getModificationList(
           mod as mj.ClassMod,
           [basePath, name].filter((s) => s).join("."),
@@ -243,9 +251,12 @@ function unpackRedeclaration(props: ModificationProps) {
     // The redeclared type is stored under 'redeclare' property
     const redeclaredType = element.type;
 
+    const constrainingClause = (redeclaration as any).constraining_clause;
+    const componentPath = [basePath, name].filter((s) => s).join(".");
+
     // create the redeclare modification
     // Use basePath (instance path) for the modifier key, not scope (type path)
-    return new Modification(
+    const modification = new Modification(
       basePath,
       name,
       bindingValue, // only set if there's a binding (=)
@@ -254,6 +265,25 @@ function unpackRedeclaration(props: ModificationProps) {
       redeclaredType, // the redeclared type path
       isRecordBinding, // Pass down whether this is a record binding
     );
+    modification.redeclaration = {
+      type: element.modelicaPath,
+      arraySubscripts: [
+        ...(redeclareDefinition.array_subscripts ?? []),
+        ...(componentClause1.array_subscripts ?? []),
+      ],
+      constraintMods: constrainingClause?.class_modification
+        ? getModificationList(
+            constrainingClause,
+            componentPath,
+            typeStore.get(constrainingClause.name, basePath)?.modelicaPath,
+          )
+        : [],
+      routing: getRawCtrlFlowValue(
+        "routing",
+        componentClause1.component_declaration1.description?.annotation,
+      ),
+    };
+    return modification;
   } else if ("short_class_definition" in redeclaration) {
     // Short class definition redeclaration: `redeclare package Medium = NewMedium`
     // The aliased type (NewMedium) is stored under 'redeclare' property
@@ -526,7 +556,10 @@ function unpackModblock(props: ModificationProps) {
           mods = getModificationList(classModification, nestedBasePath, value);
         }
       }
-    } else if ("class_modification" in mod) {
+    }
+    // A modification may have both a class modification and a binding:
+    // [ class-modification ] "=" expression (MLS A.2.5)
+    if (name !== "choice" && "class_modification" in mod) {
       let typePath = baseType;
       // update base type
       if (name) {
@@ -575,6 +608,19 @@ export function getModificationList(
     .filter((m) => m !== undefined) as Modification[];
 }
 
+/** Declaration of a component redeclared in a modifier (MLS 7.3) */
+export interface Redeclaration {
+  /** Class of the redeclared component. `Modification.redeclare` is the class
+   * it aliases if it is a short class definition. */
+  type: string;
+  /** See Component.arraySubscripts */
+  arraySubscripts: mj.ArraySubscript[];
+  /** Modifications of the constraining clause (MLS 7.3.2) */
+  constraintMods: Modification[];
+  /** See Component.routing */
+  routing?: string;
+}
+
 /**
  * Some Modifications need to be referenced, some don't. A modification is a key - value assignmnent,
  * It can either be a singular modification (e.g. a=1) or it can be a modification with nested modifications
@@ -592,6 +638,8 @@ export function getModificationList(
  */
 export class Modification {
   empty = false;
+  /** Declaration of a component redeclaration, undefined otherwise */
+  redeclaration?: Redeclaration;
   modelicaPath = "";
   constructor(
     basePath = "",

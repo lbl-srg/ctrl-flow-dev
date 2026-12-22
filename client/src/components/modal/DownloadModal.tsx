@@ -19,7 +19,6 @@ const DOWNLOADABLE_FILE_LIST = [
   // { label: CONTROL_SEQUENCE, ext: DOCX },
   { label: CONTROL_SEQUENCE_WITH_INFO_TEXT, ext: DOCX },
   // { label: "Points List", ext: "pdf" },
-  // { label: "Equipment Schedules", ext: "csv" },
   // { label: "CDL", ext: "json" },
 ];
 

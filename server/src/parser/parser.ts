@@ -500,7 +500,8 @@ export abstract class Element {
 }
 
 /**
- * Reads the `__ctrlFlow(enable=<literal>)` value directly from raw
+ * Reads the value of an argument of the `__ctrlFlow` annotation, as written,
+ * directly from raw
  * modelica-json annotation arrays, without creating Modification instances:
  * modification unpacking resolves names through typeStore and may trigger
  * file loads, which must not happen before an element knows whether it is a
@@ -511,9 +512,10 @@ export abstract class Element {
  * kind (component-clause description vs. element-level description next to a
  * constraining clause), so any number of candidate arrays can be passed.
  */
-function getRawCtrlFlowEnable(
+export function getRawCtrlFlowValue(
+  argument: string,
   ...annotations: Array<Array<any> | undefined>
-): boolean | undefined {
+): string | undefined {
   for (const annotation of annotations) {
     for (const entry of annotation ?? []) {
       const mod =
@@ -526,15 +528,9 @@ function getRawCtrlFlowEnable(
         const nestedMod =
           nested?.element_modification_or_replaceable?.element_modification ??
           nested;
-        if (nestedMod?.name !== "enable") {
-          continue;
-        }
-        const value = nestedMod.modification?.expression?.simple_expression;
-        if (value === "false") {
-          return false;
-        }
-        if (value === "true") {
-          return true;
+        const value = nestedMod?.modification?.expression?.simple_expression;
+        if (nestedMod?.name === argument && value !== undefined) {
+          return value;
         }
       }
     }
@@ -557,6 +553,10 @@ function getKindOfClass(definition: any): string {
 
 export class ShortClass extends Element {
   mods?: Modification[];
+  /** See TemplateInput.constrainingModifiers */
+  constraintMods?: Modification[];
+  /** Array dimensions of the aliased type, as `type V = Real[3]` */
+  arraySubscripts: mj.ArraySubscript[] = [];
   value?: string; // undefined for short class definitions (no binding)
   constructor(
     definition: any,
@@ -585,16 +585,18 @@ export class ShortClass extends Element {
       definition.description?.description_string ??
       specifier.value?.description?.description_string;
     this.replaceable = definition.replaceable;
+    this.arraySubscripts = specifier.value?.array_subscripts ?? [];
     // Hard parse skip (#601): the dead end is detected from the raw
     // annotation (whichever location holds it) before any type resolution,
     // and the aliased class is then deliberately neither resolved nor
     // loaded — this.type keeps the raw (unresolved) alias target and no
     // modification is unpacked.
     this.deadEnd =
-      getRawCtrlFlowEnable(
+      getRawCtrlFlowValue(
+        "enable",
         definition.description?.annotation,
         specifier.value?.description?.annotation,
-      ) === false;
+      ) === "false";
     if (this.deadEnd) {
       this.type = specifier.value?.name;
       return; // PUNCH-OUT!
@@ -982,7 +984,19 @@ export class Component extends Element implements Replaceable {
   choices?: string[];
   choiceMods?: { [key: string]: Modification[] };
   constraint?: Element;
+  /** See TemplateInput.constrainingModifiers */
+  constraintMods?: Modification[];
   mods?: Modification[];
+  /** True for a component declared with the prefix `constant` */
+  isConstant = false;
+  /** True for a redeclaration as an element (MLS 7.3) */
+  isRedeclare = false;
+  /** Array dimensions. The ones of the component come first: `Real[4] x[2]`
+   * is the same as `Real x[2, 4]` (MLS 7.3). */
+  arraySubscripts: mj.ArraySubscript[] = [];
+  /** Value of the instance annotation `__ctrlFlow(routing=...)`, as written
+   * (docs/schedules.md, "Configuration record") */
+  routing?: string;
 
   constructor(
     definition: mj.Element,
@@ -1007,6 +1021,14 @@ export class Component extends Element implements Replaceable {
     this.inner = definition.inner;
     this.outer = definition.outer;
     this.replaceable = definition.replaceable;
+    this.isConstant = !!componentClause.type_prefix
+      ?.split(" ")
+      .includes("constant");
+    this.isRedeclare = !!definition.redeclare;
+    this.arraySubscripts = [
+      ...(declarationBlock.array_subscripts ?? []),
+      ...(componentClause.array_subscripts ?? []),
+    ];
 
     // From MLS: description of non-replaceable components is within
     // component-clause; with a constraining clause it sits at the element
@@ -1020,6 +1042,12 @@ export class Component extends Element implements Replaceable {
       definition.description?.description_string ||
       "";
 
+    this.routing = getRawCtrlFlowValue(
+      "routing",
+      descriptionBlock?.annotation,
+      definition.description?.annotation,
+    );
+
     // Hard parse skip (#601): the dead end is detected from the raw
     // annotation (whichever location holds it) before any type resolution.
     // A dead-ended component keeps the raw (unresolved) type specifier and
@@ -1028,10 +1056,11 @@ export class Component extends Element implements Replaceable {
     // those resolves names and could load the very files the annotation
     // asks to keep out.
     this.deadEnd =
-      getRawCtrlFlowEnable(
+      getRawCtrlFlowValue(
+        "enable",
         descriptionBlock?.annotation,
         definition.description?.annotation,
-      ) === false;
+      ) === "false";
     if (this.deadEnd) {
       this.type = componentClause.type_specifier;
       // Even a disabled, childless entry anchors Dialog group/tab ordering
@@ -1240,7 +1269,8 @@ export class Extend extends Element {
     // then deliberately neither resolved nor loaded — this.type keeps the
     // raw (unresolved) base class name and its modifiers are not unpacked.
     this.deadEnd =
-      getRawCtrlFlowEnable(definition.extends_clause?.annotation) === false;
+      getRawCtrlFlowValue("enable", definition.extends_clause?.annotation) ===
+      "false";
     if (this.deadEnd) {
       this.type = definition.extends_clause.name;
       return; // PUNCH-OUT!

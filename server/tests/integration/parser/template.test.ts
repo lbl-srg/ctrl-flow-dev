@@ -52,7 +52,7 @@ describe("Template wrapper class functionality", () => {
     ) as Template;
 
     const systemTemplate = template.getSystemTemplate();
-    const { options, scheduleOptions } = getOptions();
+    const { options } = getOptions();
 
     const systemTemplateOptions = options.find(
       (o) => o.modelicaPath === systemTemplate.modelicaPath,
