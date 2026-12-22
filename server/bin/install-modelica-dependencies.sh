@@ -3,25 +3,28 @@ set -x
 
 MODELICA_BUILDINGS_COMMIT=b0774846b2c09ee674bca84a4f0a19c1ddc5f4e1
 MODELICA_STANDARD_TAG=v4.1.0 # This should be driven by 'uses' annotation from Buildings/package.mo
-MODELICA_JSON_COMMIT=b715c09d3092192779e8eccd80c813f08ea1a8e6
+MODELICA_JSON_COMMIT=449bedde11edf7e5654d36eb6efc0cbb1030e78c
 
-parent_path=$( cd "$(dirname "${BASH_SOURCE[0]}")" ; pwd -P )
-
-# Clone modelica buildings commit -
+# Shallow-fetch modelica-buildings at a specific commit
 cd ../dependencies
-git clone https://github.com/lbl-srg/modelica-buildings.git
+mkdir modelica-buildings
 cd modelica-buildings
-git checkout $MODELICA_BUILDINGS_COMMIT
+git init -q
+git remote add origin https://github.com/lbl-srg/modelica-buildings.git
+git fetch --depth 1 origin $MODELICA_BUILDINGS_COMMIT
+git checkout -q FETCH_HEAD
 cd -
 
-# Clone modelica-json commit
-git clone https://github.com/lbl-srg/modelica-json.git
+# Shallow-fetch modelica-json at a specific commit
+mkdir modelica-json
 cd modelica-json
-git checkout $MODELICA_JSON_COMMIT
+git init -q
+git remote add origin https://github.com/lbl-srg/modelica-json.git
+git fetch --depth 1 origin $MODELICA_JSON_COMMIT
+git checkout -q FETCH_HEAD
 cd -
 
 git clone -b $MODELICA_STANDARD_TAG --single-branch --depth 1 https://github.com/modelica/ModelicaStandardLibrary.git
 
 cd modelica-json
 make install
-make compile

@@ -7,6 +7,7 @@ import cors from "cors";
 import _ from "underscore";
 
 import fs from "fs";
+import path from "path";
 import tmp from "tmp";
 
 import { name, version } from "../package.json";
@@ -31,11 +32,21 @@ const logMode = config.NODE_ENV == "development" ? "dev" : "combined";
 const allowedOrigins = config.FE_ORIGIN_URL.split(',');
 app.use(morgan(logMode));
 
-// TODO: Investigate if 'tmp.dirSync' can be used to create the directory
-// I haven't found the correct way to clean up on app exit/restart
-const tempDirPath = "/tmp/tmp-linkage-widget";
-if (!fs.existsSync(tempDirPath)) {
-  fs.mkdirSync(tempDirPath);
+// Simplified JSON of the templates, generated when building the image,
+// so that the classes they use are not parsed again for each request
+const templateJsonPath = `${config.MODELICA_DEPENDENCIES}/template-json`;
+
+/**
+ * Calls 'fn' with a new temporary directory, removed when 'fn' returns or throws,
+ * so that the files of a request do not outlive it.
+ */
+function withTempDir<T>(fn: (dirPath: string) => T): T {
+  const dir = tmp.dirSync({ unsafeCleanup: true });
+  try {
+    return fn(dir.name);
+  } finally {
+    dir.removeCallback();
+  }
 }
 
 // accept json in body, hand off to service
@@ -46,40 +57,39 @@ app.get("/", (req, res) => {
 
 app.post("/api/jsontomodelica", async (req, res) => {
   const jsonToConvert = req.body;
-  const jsonFile = tmp.fileSync();
-
-  fs.writeSync(jsonFile.fd, JSON.stringify(jsonToConvert));
-  const modelica = parser.convertToModelica(jsonFile.name, tempDirPath);
-
-  // remove temp file
-  jsonFile.removeCallback();
+  const modelica = withTempDir((dirPath) => {
+    const jsonFile = path.join(dirPath, "input.json");
+    fs.writeFileSync(jsonFile, JSON.stringify(jsonToConvert));
+    return parser.convertToModelica(jsonFile, dirPath);
+  });
   res.send(modelica);
 });
 
 app.post("/api/modelicatojson", async (req, res) => {
   const request = req.body;
-  const modelicaFile = tmp.fileSync();
   const { format, modelica, parseMode } = request;
   const prettyPrint = false; // format json
 
-  fs.writeSync(modelicaFile.fd, modelica);
   let response: any;
 
   try {
-    const jsons = parser.getJsons(
-      [modelicaFile.name],
-      format,
-      tempDirPath,
-      prettyPrint,
-    );
-    response = jsons[0];
+    response = withTempDir((dirPath) => {
+      // A class stored in a file needs the '.mo' extension (MLS 3.7 §13.4)
+      const modelicaFile = path.join(dirPath, "input.mo");
+      fs.writeFileSync(modelicaFile, modelica);
+      const jsons = parser.getJsons([modelicaFile], {
+        outputFormat: format,
+        directory: dirPath,
+        cacheDirectories: [templateJsonPath],
+        prettyPrint,
+      });
+      return jsons[0];
+    });
   } catch (error) {
     // TODO: put in a proper error response
     response = error;
   }
 
-  // remove temp file
-  modelicaFile.removeCallback();
   res.send(response);
 });
 

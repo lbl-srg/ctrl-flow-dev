@@ -3,13 +3,10 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { createModelicaJson } from "../../../scripts/generate-modelica-json";
-import { prependToModelicaJsonPath } from "../../../src/parser/loader";
 import { loadPackage, getOptions, getTemplates } from "../../../src/parser";
 import { Option, SystemTemplateN } from "../../../src/parser/template";
-import { fullTempDirPath } from "./utils";
+import { initializeTestModelicaJson } from "./utils";
 
-const tempDirPath = "/tmp/test-linkage-widget/";
 const T = "QuotedPackage.Template.QuotedTemplate";
 const C = "QuotedPackage.Component";
 const VALVE = "QuotedPackage.Types.Valve";
@@ -19,18 +16,25 @@ let template: SystemTemplateN | undefined;
 
 describe("Quoted identifiers", () => {
   beforeAll(() => {
-    createModelicaJson("tests/static-data/QuotedPackage", tempDirPath);
-    createModelicaJson("tests/static-data/QuotedClassPackage", tempDirPath);
     // The project settings of the outer datAll come from the stub of
-    // Buildings.Templates.Data.AllSystems, not from the MBL: the options do
-    // not depend on whether another suite converted the stub first
-    createModelicaJson("tests/static-data/Buildings", tempDirPath);
-    prependToModelicaJsonPath([fullTempDirPath]);
+    // Buildings.Templates.Data.AllSystems, not from the MBL
+    initializeTestModelicaJson();
     loadPackage("QuotedPackage");
     options = Object.fromEntries(
       getOptions().options.map((o) => [o.modelicaPath, o]),
     );
     template = getTemplates().find((t) => t.modelicaPath === T);
+    // Generate options-QuotedTemplate.json for client tests: written here, so
+    // that it is not overwritten when the options could not be computed
+    const outputPath = path.resolve(
+      __dirname,
+      "../../../../client/tests/data/options-QuotedTemplate.json",
+    );
+    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+    fs.writeFileSync(
+      outputPath,
+      JSON.stringify({ template, options }, null, 2) + "\n",
+    );
   });
 
   it("keeps quoted identifiers whole in option paths", () => {
@@ -93,19 +97,6 @@ describe("Quoted identifiers", () => {
   it("rejects quoted class identifiers", () => {
     expect(() => loadPackage("QuotedClassPackage")).toThrow(
       /Quoted class identifiers are not supported: 'Q' in .*QuotedClassPackage/,
-    );
-  });
-
-  afterAll(() => {
-    // Generate options-QuotedTemplate.json for client tests
-    const outputPath = path.resolve(
-      __dirname,
-      "../../../../client/tests/data/options-QuotedTemplate.json",
-    );
-    fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    fs.writeFileSync(
-      outputPath,
-      JSON.stringify({ template, options }, null, 2) + "\n",
     );
   });
 });
